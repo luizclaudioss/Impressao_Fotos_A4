@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/components/a4preview.tsx","./src/components/controlpanel.tsx","./src/components/printsheet.tsx","./src/utils/exif.ts","./src/utils/heic.ts","./src/utils/layoutmath.ts","./src/utils/pdfgenerator.ts","./src/utils/__tests__/layoutandpdf.test.ts"],"version":"5.8.3"}
