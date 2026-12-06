@@ -1,6 +1,13 @@
 import React from 'react';
 import type { SlotPhotoState, SlotRect } from '../types';
 import {
+  buildPreviewCssFilter,
+  computeUpscalePlan,
+  getEffectiveEnhancement,
+  getEnhancementSignature,
+  needsPixelProcessing,
+} from '../utils/imageProcessor';
+import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
   computeCropMarkSegments,
@@ -9,7 +16,7 @@ import {
 
 interface PrintSheetProps {
   slots: SlotRect[];
-  slotStates: [SlotPhotoState, SlotPhotoState];
+  slotStates: SlotPhotoState[];
   showCropMarks: boolean;
 }
 
@@ -24,10 +31,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     <div className="print-sheet-root" aria-hidden="true">
       {slots.map((slot) => {
         const state = slotStates[slot.id];
+        if (!state || !state.photo) return null;
         const photo = state.photo;
-        if (!photo) return null;
+        const enh = getEffectiveEnhancement(state.enhancement);
 
-        const placement = computePlacement(
+        const nativePlacement = computePlacement(
           slot.widthMm,
           slot.heightMm,
           photo.naturalWidth,
@@ -38,6 +46,50 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
           state.panYMm,
           state.rotation,
         );
+
+        const shouldProcess = needsPixelProcessing(
+          enh,
+          photo.naturalWidth,
+          photo.naturalHeight,
+          nativePlacement.effectiveDpi,
+        );
+        const plan = computeUpscalePlan(
+          photo.naturalWidth,
+          photo.naturalHeight,
+          nativePlacement.effectiveDpi,
+          enh.targetDpi,
+        );
+        const expectedSig = getEnhancementSignature(
+          photo.objectUrl,
+          enh,
+          plan.dstW,
+          plan.dstH,
+        );
+        const useProcessed =
+          shouldProcess &&
+          state.processedPhoto &&
+          state.processedPhoto.signature === expectedSig;
+
+        const displayUrl = useProcessed ? state.processedPhoto!.objectUrl : photo.objectUrl;
+        const displayW = useProcessed ? state.processedPhoto!.naturalWidth : photo.naturalWidth;
+        const displayH = useProcessed ? state.processedPhoto!.naturalHeight : photo.naturalHeight;
+
+        const placement = useProcessed
+          ? computePlacement(
+              slot.widthMm,
+              slot.heightMm,
+              displayW,
+              displayH,
+              state.fitMode,
+              state.zoom,
+              state.panXMm,
+              state.panYMm,
+              state.rotation,
+            )
+          : nativePlacement;
+
+        const fallbackCssFilter =
+          shouldProcess && !useProcessed ? buildPreviewCssFilter(enh) : 'none';
 
         return (
           <div
@@ -51,7 +103,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             }}
           >
             <img
-              src={photo.objectUrl}
+              src={displayUrl}
               alt=""
               className="photo-img"
               style={{
@@ -60,6 +112,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                 width: `${placement.domRectPct.widthPct}%`,
                 height: `${placement.domRectPct.heightPct}%`,
                 transform: `rotate(${state.rotation}deg)`,
+                filter: fallbackCssFilter !== 'none' ? fallbackCssFilter : undefined,
               }}
             />
           </div>

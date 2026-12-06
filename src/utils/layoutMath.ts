@@ -3,6 +3,8 @@ import type {
   FitMode,
   LayoutPresetMeta,
   PdfDrawParams,
+  PhotoEnhancement,
+  PhotoSizePreset,
   PlacementResult,
   RotationDeg,
   SheetOptions,
@@ -16,28 +18,61 @@ import { exifOrientationToCwDegrees } from './exif';
 export const A4_WIDTH_MM = 210;
 export const A4_HEIGHT_MM = 297;
 export const MM_TO_PT = 72 / 25.4;
+export const MIN_SLOT_SIZE_MM = 20;
+export const MAX_CUSTOM_SLOTS = 12;
+
+export const DEFAULT_ENHANCEMENT: PhotoEnhancement = {
+  preset: 'none',
+  targetDpi: 'native',
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  warmth: 0,
+  sharpness: 0,
+  denoise: 0,
+};
+
+export const STANDARD_PHOTO_SIZES: PhotoSizePreset[] = [
+  { id: '3x4', label: '3×4 cm', tag: 'Documento', widthMm: 30, heightMm: 40 },
+  { id: '5x7', label: '5×7 cm', tag: 'Passaporte', widthMm: 50, heightMm: 70 },
+  { id: '7x10', label: '7×10 cm', tag: 'Mini', widthMm: 70, heightMm: 100 },
+  { id: '9x9', label: '9×9 cm', tag: 'Quadrada', widthMm: 90, heightMm: 90 },
+  { id: '9x13', label: '9×13 cm', tag: '3R', widthMm: 90, heightMm: 130 },
+  { id: '10x15', label: '10×15 cm', tag: '4R Padrão', widthMm: 150, heightMm: 100 },
+  { id: '13x18', label: '13×18 cm', tag: '5R', widthMm: 180, heightMm: 130 },
+  { id: '15x21', label: '15×21 cm', tag: '6R / A5', widthMm: 150, heightMm: 210 },
+  { id: '18x24', label: '18×24 cm', tag: 'Retrato', widthMm: 180, heightMm: 240 },
+  { id: '20x25', label: '20×25 cm', tag: '8×10"', widthMm: 200, heightMm: 250 },
+  { id: 'a4-safe', label: '20×28,7 cm', tag: 'A4 Seguro', widthMm: 200, heightMm: 287 },
+  { id: 'a4-full', label: '21×29,7 cm', tag: 'A4 Cheia', widthMm: 210, heightMm: 297 },
+];
 
 export const LAYOUT_PRESETS: LayoutPresetMeta[] = [
+  // Clássicos
   {
     id: '2x-10x15',
+    category: 'classics',
     title: '2× Fotos 10×15 cm',
     subtitle: 'Duas fotos padrão na mesma A4',
     maxSlots: 2,
   },
   {
     id: '1x-10x15',
+    category: 'classics',
     title: '1× Foto 10×15 cm',
     subtitle: 'Uma foto centralizada na A4',
     maxSlots: 1,
   },
   {
     id: '1x-15x21',
+    category: 'classics',
     title: '1× Foto 15×21 cm',
     subtitle: 'Ampliação clássica 15×21 na A4',
     maxSlots: 1,
   },
   {
     id: '2x-15x21',
+    category: 'classics',
     title: '2× Fotos ~15×21 cm (A5)',
     subtitle: 'Duas fotos grandes por folha A4',
     maxSlots: 2,
@@ -45,15 +80,119 @@ export const LAYOUT_PRESETS: LayoutPresetMeta[] = [
   },
   {
     id: 'mixed-15x21-10x15',
+    category: 'classics',
     title: 'Misto: 15×21 + 10×15 cm',
     subtitle: 'Uma ampliação + uma foto padrão',
     maxSlots: 2,
     note: 'Combina 1 foto 21×15 cm (ou 20×14,3 cm com margem segura) e 1 foto 15×10 cm na mesma A4.',
   },
+  // Vários tamanhos & Grade
+  {
+    id: '2x-13x18',
+    category: 'multi',
+    title: '2× Fotos 13×18 cm (5R)',
+    subtitle: 'Duas fotos intermediárias 13×18',
+    maxSlots: 2,
+  },
+  {
+    id: '4x-9x13',
+    category: 'multi',
+    title: '4× Fotos 9×13 cm (3R)',
+    subtitle: 'Grade 2×2 para álbum compacto',
+    maxSlots: 4,
+  },
+  {
+    id: '4x-7x10',
+    category: 'multi',
+    title: '4× Mini Fotos 7×10 cm',
+    subtitle: 'Ideal para carteira e murais',
+    maxSlots: 4,
+  },
+  {
+    id: '4x-9x9',
+    category: 'multi',
+    title: '4× Quadradas 9×9 cm',
+    subtitle: 'Formato quadrado estilo Instagram',
+    maxSlots: 4,
+  },
+  {
+    id: '8x-3x4',
+    category: 'multi',
+    title: '8× Fotos 3×4 cm (Doc.)',
+    subtitle: 'Grade 4×2 para documentos/RG',
+    maxSlots: 8,
+    note: 'Carregue uma foto no Espaço 1 e clique em "Preencher todos" para gerar 8 cópias idênticas 3×4 cm.',
+  },
+  // Ampliações & Livre
+  {
+    id: '1x-18x24',
+    category: 'enlargements',
+    title: '1× Ampliação 18×24 cm',
+    subtitle: 'Moldura de retrato grande',
+    maxSlots: 1,
+  },
+  {
+    id: '1x-20x25',
+    category: 'enlargements',
+    title: '1× Ampliação 20×25 cm',
+    subtitle: 'Padrão internacional 8×10"',
+    maxSlots: 1,
+  },
+  {
+    id: '1x-a4',
+    category: 'enlargements',
+    title: '1× Folha A4 Inteira',
+    subtitle: 'Pôster 21×29,7 cm (ou 5 mm margem)',
+    maxSlots: 1,
+  },
+  {
+    id: 'custom-free',
+    category: 'enlargements',
+    title: 'Livre / Multi-Tamanhos',
+    subtitle: 'Misture tamanhos livres na A4',
+    maxSlots: MAX_CUSTOM_SLOTS,
+    note: 'Adicione até 12 fotos, redimensione pelos cantos ou escolha medidas exatas em cm para cada foto.',
+  },
 ];
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function buildGridSlots(
+  cols: number,
+  rows: number,
+  wMm: number,
+  hMm: number,
+  gapMm: number,
+  sizeLabel: string,
+): SlotRect[] {
+  const maxGapX = cols > 1 ? Math.max(0, (A4_WIDTH_MM - cols * wMm) / (cols - 1)) : 0;
+  const maxGapY = rows > 1 ? Math.max(0, (A4_HEIGHT_MM - rows * hMm) / (rows - 1)) : 0;
+  const gx = cols > 1 ? clamp(gapMm, 0, Math.min(20, maxGapX)) : 0;
+  const gy = rows > 1 ? clamp(gapMm, 0, Math.min(20, maxGapY)) : 0;
+
+  const totalW = cols * wMm + (cols - 1) * gx;
+  const totalH = rows * hMm + (rows - 1) * gy;
+  const startX = (A4_WIDTH_MM - totalW) / 2;
+  const startY = (A4_HEIGHT_MM - totalH) / 2;
+
+  const result: SlotRect[] = [];
+  let idx = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      result.push({
+        id: idx,
+        label: `Foto ${idx + 1} (${sizeLabel})`,
+        xMm: startX + c * (wMm + gx),
+        yMm: startY + r * (hMm + gy),
+        widthMm: wMm,
+        heightMm: hMm,
+      });
+      idx++;
+    }
+  }
+  return result;
 }
 
 export function computeSheetSlots(options: SheetOptions): SlotRect[] {
@@ -145,6 +284,113 @@ export function computeSheetSlots(options: SheetOptions): SlotRect[] {
           heightMm: h1,
         },
       ];
+    }
+
+    case '2x-13x18': {
+      const gap = clamp(gapMm, 0, 24);
+      const w = 180;
+      const h = 130;
+      const x = (A4_WIDTH_MM - w) / 2;
+      const totalH = h * 2 + gap;
+      const startY = (A4_HEIGHT_MM - totalH) / 2;
+      return [
+        { id: 0, label: 'Foto 1 (13 × 18 cm)', xMm: x, yMm: startY, widthMm: w, heightMm: h },
+        { id: 1, label: 'Foto 2 (13 × 18 cm)', xMm: x, yMm: startY + h + gap, widthMm: w, heightMm: h },
+      ];
+    }
+
+    case '4x-9x13':
+      return buildGridSlots(2, 2, 90, 130, Math.min(gapMm, 12), '9 × 13 cm');
+
+    case '4x-7x10':
+      return buildGridSlots(2, 2, 70, 100, gapMm, '7 × 10 cm');
+
+    case '4x-9x9':
+      return buildGridSlots(2, 2, 90, 90, Math.min(gapMm, 16), '9 × 9 cm');
+
+    case '8x-3x4':
+      return buildGridSlots(4, 2, 30, 40, Math.min(gapMm, 14), '3 × 4 cm');
+
+    case '1x-18x24': {
+      const w = 180;
+      const h = 240;
+      return [
+        {
+          id: 0,
+          label: 'Foto 1 (18 × 24 cm)',
+          xMm: (A4_WIDTH_MM - w) / 2,
+          yMm: (A4_HEIGHT_MM - h) / 2,
+          widthMm: w,
+          heightMm: h,
+        },
+      ];
+    }
+
+    case '1x-20x25': {
+      const w = 200;
+      const h = 250;
+      return [
+        {
+          id: 0,
+          label: 'Foto 1 (20 × 25 cm)',
+          xMm: (A4_WIDTH_MM - w) / 2,
+          yMm: (A4_HEIGHT_MM - h) / 2,
+          widthMm: w,
+          heightMm: h,
+        },
+      ];
+    }
+
+    case '1x-a4': {
+      if (safeMarginFor2x15x21) {
+        return [
+          {
+            id: 0,
+            label: 'Foto 1 (A4 Seguro · 20 × 28,7 cm)',
+            xMm: 5,
+            yMm: 5,
+            widthMm: 200,
+            heightMm: 287,
+          },
+        ];
+      }
+      return [
+        {
+          id: 0,
+          label: 'Foto 1 (A4 Cheia · 21 × 29,7 cm)',
+          xMm: 0,
+          yMm: 0,
+          widthMm: A4_WIDTH_MM,
+          heightMm: A4_HEIGHT_MM,
+        },
+      ];
+    }
+
+    case 'custom-free': {
+      const count = clamp(options.customSlotCount ?? 2, 1, MAX_CUSTOM_SLOTS);
+      const slots: SlotRect[] = [];
+      const defaultW = count <= 2 ? 150 : count <= 4 ? 90 : 60;
+      const defaultH = count <= 2 ? 100 : count <= 4 ? 130 : 80;
+      const cols = count === 1 ? 1 : count <= 2 ? 1 : count <= 4 ? 2 : 3;
+      const rows = Math.ceil(count / cols);
+      const gap = 8;
+      const totalW = cols * defaultW + (cols - 1) * gap;
+      const totalH = rows * defaultH + (rows - 1) * gap;
+      const startX = Math.max(5, (A4_WIDTH_MM - totalW) / 2);
+      const startY = Math.max(5, (A4_HEIGHT_MM - totalH) / 2);
+      for (let i = 0; i < count; i++) {
+        const c = i % cols;
+        const r = Math.floor(i / cols);
+        slots.push({
+          id: i,
+          label: `Foto ${i + 1} (${defaultW / 10} × ${defaultH / 10} cm)`,
+          xMm: clamp(startX + c * (defaultW + gap), 0, A4_WIDTH_MM - defaultW),
+          yMm: clamp(startY + r * (defaultH + gap), 0, A4_HEIGHT_MM - defaultH),
+          widthMm: defaultW,
+          heightMm: defaultH,
+        });
+      }
+      return slots;
     }
   }
 }
@@ -284,20 +530,20 @@ export function getDpiStatus(dpi: number): DpiStatus {
     return {
       tier: 'good',
       label: `${Math.round(dpi)} DPI · Muito boa`,
-      description: 'Ótima definição para papel fotográfico A4.',
+      description: 'Ótima definição para papel fotográfico A4. Você pode elevar para 300 DPI.',
     };
   }
   if (dpi >= 150) {
     return {
       tier: 'fair',
       label: `${Math.round(dpi)} DPI · Aceitável`,
-      description: 'Boa para visualização à distância; evite zoom excessivo.',
+      description: 'Ative o aumento para 300 DPI em "Melhoria & DPI" para máxima nitidez.',
     };
   }
   return {
     tier: 'low',
     label: `${Math.round(dpi)} DPI · Baixa`,
-    description: 'Resolução limitada para este tamanho; pode parecer suave ao imprimir.',
+    description: 'Resolução limitada para este tamanho; recomendamos ativar Super-Resolução 300 DPI.',
   };
 }
 
@@ -395,9 +641,14 @@ function normalizeZero(v: number): number {
   return v === 0 ? 0 : v;
 }
 
+function formatSizeLabel(wMm: number, hMm: number): string {
+  const fmt = (mm: number) => (mm / 10).toFixed(1).replace('.0', '').replace('.', ',');
+  return `${fmt(wMm)} × ${fmt(hMm)} cm`;
+}
+
 export function applySlotOverrides(
   baseSlots: SlotRect[],
-  overrides: [SlotOverride | null, SlotOverride | null],
+  overrides: Array<SlotOverride | null | undefined>,
 ): SlotRect[] {
   return baseSlots.map((slot) => {
     const ov = overrides[slot.id];
@@ -405,7 +656,11 @@ export function applySlotOverrides(
 
     let widthMm = slot.widthMm;
     let heightMm = slot.heightMm;
-    if (
+
+    if (typeof ov.widthMm === 'number' && typeof ov.heightMm === 'number') {
+      widthMm = clamp(ov.widthMm, MIN_SLOT_SIZE_MM, A4_WIDTH_MM);
+      heightMm = clamp(ov.heightMm, MIN_SLOT_SIZE_MM, A4_HEIGHT_MM);
+    } else if (
       ov.rotatedFrame &&
       slot.heightMm <= A4_WIDTH_MM + 1e-6 &&
       slot.widthMm <= A4_HEIGHT_MM + 1e-6
@@ -419,14 +674,78 @@ export function applySlotOverrides(
     const xMm = normalizeZero(clamp(ov.xMm, 0, maxX));
     const yMm = normalizeZero(clamp(ov.yMm, 0, maxY));
 
+    const label =
+      typeof ov.widthMm === 'number' && typeof ov.heightMm === 'number'
+        ? `Foto ${slot.id + 1} (${formatSizeLabel(widthMm, heightMm)})`
+        : slot.label;
+
     return {
       ...slot,
+      label,
       xMm,
       yMm,
       widthMm,
       heightMm,
     };
   });
+}
+
+/**
+ * Arranges arbitrarily sized slots neatly on the A4 sheet using centered shelf packing.
+ */
+export function autoPackSlots(
+  slots: SlotRect[],
+  gapMm = 8,
+  marginMm = 5,
+): SlotOverride[] {
+  const usableW = A4_WIDTH_MM - marginMm * 2;
+  const rows: Array<{ items: SlotRect[]; width: number; height: number }> = [];
+
+  let currentRow: SlotRect[] = [];
+  let rowW = 0;
+  let rowH = 0;
+
+  for (const slot of slots) {
+    const w = clamp(slot.widthMm, MIN_SLOT_SIZE_MM, A4_WIDTH_MM);
+    const h = clamp(slot.heightMm, MIN_SLOT_SIZE_MM, A4_HEIGHT_MM);
+    const needed = currentRow.length === 0 ? w : rowW + gapMm + w;
+
+    if (currentRow.length > 0 && needed > usableW) {
+      rows.push({ items: currentRow, width: rowW, height: rowH });
+      currentRow = [{ ...slot, widthMm: w, heightMm: h }];
+      rowW = w;
+      rowH = h;
+    } else {
+      currentRow.push({ ...slot, widthMm: w, heightMm: h });
+      rowW = needed;
+      rowH = Math.max(rowH, h);
+    }
+  }
+  if (currentRow.length > 0) {
+    rows.push({ items: currentRow, width: rowW, height: rowH });
+  }
+
+  const totalH =
+    rows.reduce((sum, r) => sum + r.height, 0) + Math.max(0, rows.length - 1) * gapMm;
+  let cursorY = Math.max(marginMm, (A4_HEIGHT_MM - totalH) / 2);
+
+  const overrides: SlotOverride[] = new Array(slots.length);
+  for (const row of rows) {
+    let cursorX = Math.max(0, (A4_WIDTH_MM - row.width) / 2);
+    for (const item of row.items) {
+      const yCenteredInRow = cursorY + (row.height - item.heightMm) / 2;
+      overrides[item.id] = {
+        xMm: normalizeZero(clamp(cursorX, 0, A4_WIDTH_MM - item.widthMm)),
+        yMm: normalizeZero(clamp(yCenteredInRow, 0, A4_HEIGHT_MM - item.heightMm)),
+        widthMm: item.widthMm,
+        heightMm: item.heightMm,
+      };
+      cursorX += item.widthMm + gapMm;
+    }
+    cursorY += row.height + gapMm;
+  }
+
+  return overrides;
 }
 
 interface SnapCandidate {
@@ -460,7 +779,7 @@ function pickBestSnap(
 }
 
 export function snapSlotPosition(
-  slotId: 0 | 1,
+  slotId: number,
   rawXMm: number,
   rawYMm: number,
   widthMm: number,

@@ -3,14 +3,48 @@ export type LayoutPresetId =
   | '1x-10x15'
   | '1x-15x21'
   | '2x-15x21'
-  | 'mixed-15x21-10x15';
+  | 'mixed-15x21-10x15'
+  | '2x-13x18'
+  | '4x-9x13'
+  | '4x-7x10'
+  | '4x-9x9'
+  | '8x-3x4'
+  | '1x-18x24'
+  | '1x-20x25'
+  | '1x-a4'
+  | 'custom-free';
+
+export type LayoutPresetCategory = 'classics' | 'multi' | 'enlargements';
 
 export type FitMode = 'cover' | 'contain';
 
 export type RotationDeg = 0 | 90 | 180 | 270;
 
+export type TargetDpiMode = 'native' | 300 | 600;
+
+export type EnhancePresetId = 'none' | 'auto' | 'portrait' | 'vivid' | 'bw';
+
+export interface PhotoEnhancement {
+  preset: EnhancePresetId;
+  targetDpi: TargetDpiMode;
+  brightness: number; // -40..40
+  contrast: number;   // -40..40
+  saturation: number; // -100..50
+  warmth: number;     // -30..30
+  sharpness: number;  // 0..100
+  denoise: number;    // 0..100
+}
+
+export interface PhotoSizePreset {
+  id: string;
+  label: string;
+  tag: string;
+  widthMm: number;
+  heightMm: number;
+}
+
 export interface SlotRect {
-  id: 0 | 1;
+  id: number;
   label: string;
   xMm: number;
   yMm: number;
@@ -30,29 +64,46 @@ export interface LoadedPhoto {
   convertedFromHeic?: boolean;
 }
 
+export interface ProcessedPhoto {
+  file: File;
+  objectUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  targetDpi: number;
+  achievedDpi: number;
+  upscaleFactor: number;
+  signature: string;
+}
+
 export interface SlotPhotoState {
   photo: LoadedPhoto | null;
+  processedPhoto?: ProcessedPhoto | null;
+  isProcessing?: boolean;
   fitMode: FitMode;
   zoom: number;
   panXMm: number;
   panYMm: number;
   rotation: RotationDeg;
   autoRotated: boolean;
+  enhancement?: PhotoEnhancement;
 }
 
 export interface SheetOptions {
   preset: LayoutPresetId;
   showCropMarks: boolean;
+  showRulers?: boolean;
   gapMm: number;
   safeMarginFor2x15x21: boolean;
   single10x15Orientation: 'landscape' | 'portrait';
+  customSlotCount?: number;
 }
 
 export interface LayoutPresetMeta {
   id: LayoutPresetId;
+  category: LayoutPresetCategory;
   title: string;
   subtitle: string;
-  maxSlots: 1 | 2;
+  maxSlots: number;
   note?: string;
 }
 
@@ -100,9 +151,13 @@ export interface DpiStatus {
 
 export type DragMode = 'move' | 'crop';
 
+export type ResizeHandle = 'nw' | 'ne' | 'sw' | 'se';
+
 export interface SlotOverride {
   xMm: number;
   yMm: number;
+  widthMm?: number;
+  heightMm?: number;
   rotatedFrame?: boolean;
 }
 

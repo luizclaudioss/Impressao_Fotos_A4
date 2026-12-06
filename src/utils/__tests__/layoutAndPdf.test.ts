@@ -8,6 +8,7 @@ import {
   A4_WIDTH_MM,
   MM_TO_PT,
   applySlotOverrides,
+  autoPackSlots,
   computePdfDrawParams,
   computePlacement,
   computeSheetSlots,
@@ -48,6 +49,15 @@ describe('computeSheetSlots', () => {
     '1x-15x21',
     '2x-15x21',
     'mixed-15x21-10x15',
+    '2x-13x18',
+    '4x-9x13',
+    '4x-7x10',
+    '4x-9x9',
+    '8x-3x4',
+    '1x-18x24',
+    '1x-20x25',
+    '1x-a4',
+    'custom-free',
   ];
 
   it('keeps every slot strictly within A4 bounds (210 × 297 mm) across all presets', () => {
@@ -60,10 +70,11 @@ describe('computeSheetSlots', () => {
             gapMm: 12,
             safeMarginFor2x15x21,
             single10x15Orientation,
+            customSlotCount: 5,
           };
           const slots = computeSheetSlots(opts);
           expect(slots.length).toBeGreaterThanOrEqual(1);
-          expect(slots.length).toBeLessThanOrEqual(2);
+          expect(slots.length).toBeLessThanOrEqual(12);
           for (const slot of slots) {
             expect(slot.xMm).toBeGreaterThanOrEqual(0);
             expect(slot.yMm).toBeGreaterThanOrEqual(0);
@@ -73,6 +84,39 @@ describe('computeSheetSlots', () => {
         }
       }
     }
+  });
+
+  it('supports custom per-slot width/height resizing and centered auto-packing', () => {
+    const base = computeSheetSlots({
+      preset: 'custom-free',
+      showCropMarks: true,
+      gapMm: 8,
+      safeMarginFor2x15x21: true,
+      single10x15Orientation: 'landscape',
+      customSlotCount: 3,
+    });
+
+    const resized = applySlotOverrides(base, [
+      { xMm: 10, yMm: 10, widthMm: 90, heightMm: 130 },
+      { xMm: 10, yMm: 10, widthMm: 70, heightMm: 100 },
+      { xMm: 10, yMm: 10, widthMm: 150, heightMm: 100 },
+    ]);
+
+    expect(resized[0].widthMm).toBe(90);
+    expect(resized[0].heightMm).toBe(130);
+    expect(resized[1].widthMm).toBe(70);
+    expect(resized[2].widthMm).toBe(150);
+
+    const packedOverrides = autoPackSlots(resized, 8, 5);
+    const packed = applySlotOverrides(base, packedOverrides);
+    for (const s of packed) {
+      expect(s.xMm).toBeGreaterThanOrEqual(0);
+      expect(s.yMm).toBeGreaterThanOrEqual(0);
+      expect(s.xMm + s.widthMm).toBeLessThanOrEqual(A4_WIDTH_MM + 1e-6);
+      expect(s.yMm + s.heightMm).toBeLessThanOrEqual(A4_HEIGHT_MM + 1e-6);
+    }
+    // Slot 0 and 1 fit on row 1 (90+8+70 = 168 <= 200), slot 2 wraps to row 2
+    expect(packed[2].yMm).toBeGreaterThan(packed[0].yMm + 100);
   });
 });
 

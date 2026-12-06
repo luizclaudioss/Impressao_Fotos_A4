@@ -11,6 +11,12 @@ import {
 import type { LoadedPhoto, SheetOptions, SlotPhotoState, SlotRect } from '../types';
 import { exifOrientationToCwDegrees } from './exif';
 import {
+  computeUpscalePlan,
+  getEffectiveEnhancement,
+  getEnhancementSignature,
+  needsPixelProcessing,
+} from './imageProcessor';
+import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
   MM_TO_PT,
@@ -18,6 +24,7 @@ import {
   computePdfDrawParams,
   computePlacement,
 } from './layoutMath';
+import { processPhotoToLosslessPng } from './photoPipeline';
 
 async function rasterizeToLosslessPng(photo: LoadedPhoto): Promise<Uint8Array> {
   const img = new Image();
@@ -51,48 +58,115 @@ export async function generateA4Pdf(
   slots: SlotRect[],
   slotStates: SlotPhotoState[],
   options: SheetOptions,
+  onProgress?: (message: string) => void,
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle('Impressão de Fotos A4 (10×15 / 15×21)');
-  pdfDoc.setCreator('FotoPrint A4');
+  pdfDoc.setTitle('FotoPrint A4 — Impressão Fotográfica Profissional');
+  pdfDoc.setCreator('FotoPrint A4 Studio');
 
   const page = pdfDoc.addPage([A4_WIDTH_MM * MM_TO_PT, A4_HEIGHT_MM * MM_TO_PT]);
 
   for (let i = 0; i < slots.length; i++) {
     const slot = slots[i];
-    const state = slotStates[i];
+    const state = slotStates[slot.id];
     if (!state || !state.photo) continue;
 
     const { photo, fitMode, zoom, panXMm, panYMm, rotation } = state;
-    const bytes = await photo.file.arrayBuffer();
+    const enh = getEffectiveEnhancement(state.enhancement);
 
-    const isJpeg =
-      photo.mimeType === 'image/jpeg' ||
-      photo.mimeType === 'image/jpg' ||
-      /\.(jpe?g)$/i.test(photo.name);
-    const isPng = photo.mimeType === 'image/png' || /\.png$/i.test(photo.name);
-    const exifCw = exifOrientationToCwDegrees(photo.exifOrientation);
+    const nativePlacement = computePlacement(
+      slot.widthMm,
+      slot.heightMm,
+      photo.naturalWidth,
+      photo.naturalHeight,
+      fitMode,
+      zoom,
+      panXMm,
+      panYMm,
+      rotation,
+    );
+
+    const shouldProcess = needsPixelProcessing(
+      enh,
+      photo.naturalWidth,
+      photo.naturalHeight,
+      nativePlacement.effectiveDpi,
+    );
 
     let embedded;
     let effectiveExifForPdf = 1;
+    let drawW = photo.naturalWidth;
+    let drawH = photo.naturalHeight;
 
-    if (isJpeg && exifCw !== null) {
-      embedded = await pdfDoc.embedJpg(bytes);
-      effectiveExifForPdf = photo.exifOrientation;
-    } else if (isPng) {
-      embedded = await pdfDoc.embedPng(bytes);
-      effectiveExifForPdf = 1;
+    if (shouldProcess) {
+      const plan = computeUpscalePlan(
+        photo.naturalWidth,
+        photo.naturalHeight,
+        nativePlacement.effectiveDpi,
+        enh.targetDpi,
+      );
+      const expectedSig = getEnhancementSignature(
+        photo.objectUrl,
+        enh,
+        plan.dstW,
+        plan.dstH,
+      );
+
+      let processed =
+        state.processedPhoto && state.processedPhoto.signature === expectedSig
+          ? state.processedPhoto
+          : null;
+      let createdTemp = false;
+
+      if (!processed) {
+        onProgress?.(`Processando Foto ${slot.id + 1} em alta resolução (${Math.round(plan.achievedDpi)} DPI)...`);
+        processed = await processPhotoToLosslessPng(
+          photo,
+          enh,
+          nativePlacement.effectiveDpi,
+        );
+        createdTemp = true;
+      }
+
+      try {
+        const pngBytes = await processed.file.arrayBuffer();
+        embedded = await pdfDoc.embedPng(pngBytes);
+        effectiveExifForPdf = 1;
+        drawW = processed.naturalWidth;
+        drawH = processed.naturalHeight;
+      } finally {
+        if (createdTemp) {
+          URL.revokeObjectURL(processed.objectUrl);
+        }
+      }
     } else {
-      const pngBytes = await rasterizeToLosslessPng(photo);
-      embedded = await pdfDoc.embedPng(pngBytes);
-      effectiveExifForPdf = 1;
+      const bytes = await photo.file.arrayBuffer();
+
+      const isJpeg =
+        photo.mimeType === 'image/jpeg' ||
+        photo.mimeType === 'image/jpg' ||
+        /\.(jpe?g)$/i.test(photo.name);
+      const isPng = photo.mimeType === 'image/png' || /\.png$/i.test(photo.name);
+      const exifCw = exifOrientationToCwDegrees(photo.exifOrientation);
+
+      if (isJpeg && exifCw !== null) {
+        embedded = await pdfDoc.embedJpg(bytes);
+        effectiveExifForPdf = photo.exifOrientation;
+      } else if (isPng) {
+        embedded = await pdfDoc.embedPng(bytes);
+        effectiveExifForPdf = 1;
+      } else {
+        const pngBytes = await rasterizeToLosslessPng(photo);
+        embedded = await pdfDoc.embedPng(pngBytes);
+        effectiveExifForPdf = 1;
+      }
     }
 
     const placement = computePlacement(
       slot.widthMm,
       slot.heightMm,
-      photo.naturalWidth,
-      photo.naturalHeight,
+      drawW,
+      drawH,
       fitMode,
       zoom,
       panXMm,
@@ -156,7 +230,7 @@ export async function generateA4Pdf(
 }
 
 export function downloadPdf(bytes: Uint8Array, filename: string): void {
-  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

@@ -1,6 +1,6 @@
-# FotoPrint A4 — Impressão de Fotos 10×15 e 15×21 em Folha A4
+# FotoPrint A4 Studio — Impressão Multi-Tamanhos, Melhoria de Fotos e Super-Resolução 300/600 DPI
 
-Aplicação web local para diagramar **1 ou 2 fotos por folha A4** nos tamanhos **10×15 cm** e **15×21 cm** preservando a **resolução original** do arquivo (sem recompressão no PDF).
+Aplicação web local de nível estúdio para diagramar **1 a 12 fotos por folha A4** em diversos tamanhos padronizados ou personalizados, com **melhoria fotográfica não-destrutiva** e **aumento de DPI (300 / 600 DPI) sem perda de qualidade**.
 
 ## Como executar
 
@@ -13,22 +13,24 @@ Depois, abra o endereço exibido no terminal (por padrão `http://localhost:5173
 
 ## Recursos principais
 
-- **Layouts prontos em A4 (21 × 29,7 cm)**:
-  - `2× 10×15 cm` com espaçamento ajustável entre as fotos
-  - `1× 10×15 cm` (paisagem ou retrato)
-  - `1× 15×21 cm` centralizada
-  - `2× ~15×21 cm (A5)` com opção de margem segura de 5 mm para impressoras domésticas
-  - `Misto: 15×21 + 10×15 cm` na mesma folha
-- **Qualidade original preservada**:
-  - Arquivos **JPEG** e **PNG** são incorporados diretamente ao PDF em resolução nativa, sem perda de qualidade e respeitando a orientação EXIF da câmera/celular.
-  - Fotos **HEIC/HEIF do iPhone** são decodificadas localmente no navegador na resolução nativa para **PNG sem perdas**, sem precisar converter antes.
-  - Outros formatos (como WebP/AVIF) também são convertidos na resolução nativa para PNG sem perdas.
-  - Indicador de **DPI real** calculado exatamente sobre o tamanho físico impresso.
-- **Enquadramento flexível**:
-  - **Preencher (sem bordas)**: arraste a foto com o mouse e use o zoom para escolher o corte exato.
-  - **Inteira (sem cortes)**: mantém 100% da foto visível sem recortar nada.
-  - Rotação automática para aproveitar o sentido do papel + ajuste manual de 90°.
-- **Marcas de corte** opcionais para facilitar o recorte com tesoura ou guilhotina.
+- **Formatos prontos e redimensionamento para diversos tamanhos na A4 (21 × 29,7 cm)**:
+  - **Clássicos**: `2× 10×15 cm`, `1× 10×15 cm`, `1× 15×21 cm`, `2× ~15×21 cm (A5)`, `Misto 15×21 + 10×15 cm`
+  - **Grade & Mini**: `2× 13×18 cm (5R)`, `4× 9×13 cm (3R)`, `4× 7×10 cm`, `4× 9×9 cm (Quadrada)`, `8× 3×4 cm (Documento)`
+  - **Grandes & Livre**: `1× 18×24 cm`, `1× 20×25 cm (8×10")`, `1× Folha A4 Inteira`, `Livre / Multi-Tamanhos` (até 12 fotos)
+  - **Redimensionamento individual em qualquer formato**: escolha qualquer medida rápida (`3×4`, `5×7`, `7×10`, `9×9`, `9×13`, `10×15`, `13×18`, `15×21`, `18×24`, `20×25`, `A4`), digite medidas exatas em **cm** (com trava de proporção), ou puxe diretamente as **alças nos cantos** sobre a folha A4 com réguas em centímetros.
+- **Super-Resolução e Aumento de DPI sem perda de qualidade**:
+  - Eleve fotos de baixa resolução para **300 DPI (Qualidade Gráfica)** ou **600 DPI (Ultra HD)** usando interpolação **Lanczos-3 separável em precisão de ponto flutuante** rodando em **Web Worker** (não trava a tela).
+  - Redução de ruído que preserva bordas aplicada antes da ampliação + **Unsharp Mask somente em luminância** com proteção contra halos.
+  - Nunca reduz fotos que já superam o DPI alvo.
+  - Exporta em **PNG sem perdas** com metadado físico `pHYs` gravado no arquivo (300/600 DPI reconhecidos por sistemas e gráficas) e permite baixar cada foto melhorada separadamente.
+- **Melhoria fotográfica de estúdio**:
+  - **✨ Auto Estúdio (1 clique)**: analisa histograma de luminância, saturação e balanço de branco da foto e aplica correções naturais + sugestão automática de 300 DPI.
+  - **Estilos rápidos**: `Retrato`, `Cores Vivas`, `Preto & Branco Fino`.
+  - **Ajustes finos**: Brilho/Exposição, Contraste, Vividez/Saturação, Temperatura, Nitidez de Impressão e Redução de Ruído.
+  - **Botão Antes / Depois** na folha A4 para comparar instantaneamente com a foto original.
+- **Qualidade nativa preservada**:
+  - Quando nenhuma melhoria/upscale é ativada, arquivos **JPEG** e **PNG** continuam sendo incorporados diretamente no PDF sem recompressão, respeitando a orientação EXIF.
+  - Suporte nativo a **HEIC/HEIF do iPhone** decodificado localmente em PNG sem perdas.
 
 ## Dica para imprimir nas medidas exatas
 
