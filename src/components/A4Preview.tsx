@@ -12,10 +12,18 @@ import {
 import type {
   DragMode,
   ResizeHandle,
+  SheetOrientation,
   SlotPhotoState,
   SlotRect,
   SnapGuide,
 } from '../types';
+import {
+  computeCardRegions,
+  getCardFontSpec,
+  isLightColor,
+  layoutCardText,
+  measureTextInMm,
+} from '../utils/cardText';
 import {
   buildPreviewCssFilter,
   computeUpscalePlan,
@@ -24,12 +32,11 @@ import {
   needsPixelProcessing,
 } from '../utils/imageProcessor';
 import {
-  A4_HEIGHT_MM,
-  A4_WIDTH_MM,
   MIN_SLOT_SIZE_MM,
   computeCropMarkSegments,
   computePlacement,
   getDpiStatus,
+  getSheetDimensions,
   snapSlotPosition,
 } from '../utils/layoutMath';
 
@@ -41,6 +48,7 @@ interface A4PreviewProps {
   hasCustomPositions: boolean;
   showCropMarks: boolean;
   showRulers: boolean;
+  sheetOrientation?: SheetOrientation;
   onSelectSlot: (slotId: number) => void;
   onDragModeChange: (mode: DragMode) => void;
   onMoveSlot: (slotId: number, xMm: number, yMm: number) => void;
@@ -92,6 +100,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
   hasCustomPositions,
   showCropMarks,
   showRulers,
+  sheetOrientation = 'portrait',
   onSelectSlot,
   onDragModeChange,
   onMoveSlot,
@@ -114,16 +123,19 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
     text: string;
   } | null>(null);
 
-  const cropSegments = showCropMarks ? computeCropMarkSegments(slots) : [];
+  const isLandscape = sheetOrientation === 'landscape';
+  const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
+  const cropSegments = showCropMarks ? computeCropMarkSegments(slots, sheetOrientation) : [];
 
   const activeSlotObj = slots[selectedSlot] ?? slots[0];
   const activeSlotState = activeSlotObj ? slotStates[activeSlotObj.id] : undefined;
   const activeHasEnhancements = (() => {
     if (!activeSlotObj || !activeSlotState?.photo) return false;
     const enh = getEffectiveEnhancement(activeSlotState.enhancement);
+    const regions = computeCardRegions(activeSlotObj, activeSlotState.cardText);
     const p = computePlacement(
-      activeSlotObj.widthMm,
-      activeSlotObj.heightMm,
+      regions.photoRect.widthMm,
+      regions.photoRect.heightMm,
       activeSlotState.photo.naturalWidth,
       activeSlotState.photo.naturalHeight,
       activeSlotState.fitMode,
@@ -169,7 +181,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
       slotH: slot.heightMm,
       startPanX: st?.panXMm ?? 0,
       startPanY: st?.panYMm ?? 0,
-      mmPerPx: A4_WIDTH_MM / rect.width,
+      mmPerPx: sheetW / rect.width,
       hasMoved: false,
     });
   };
@@ -204,7 +216,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
       slotH: slot.heightMm,
       startPanX: st?.panXMm ?? 0,
       startPanY: st?.panYMm ?? 0,
-      mmPerPx: A4_WIDTH_MM / rect.width,
+      mmPerPx: sheetW / rect.width,
       hasMoved: true,
     });
   };
@@ -236,7 +248,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
       let newH = slotH;
 
       if (handle === 'se' || handle === 'ne') {
-        newW = clamp(slotW + dxMm, MIN_SLOT_SIZE_MM, A4_WIDTH_MM - startSlotX);
+        newW = clamp(slotW + dxMm, MIN_SLOT_SIZE_MM, sheetW - startSlotX);
       } else {
         const clampedX = clamp(startSlotX + dxMm, 0, rightEdge - MIN_SLOT_SIZE_MM);
         newX = clampedX;
@@ -244,7 +256,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
       }
 
       if (handle === 'se' || handle === 'sw') {
-        newH = clamp(slotH + dyMm, MIN_SLOT_SIZE_MM, A4_HEIGHT_MM - startSlotY);
+        newH = clamp(slotH + dyMm, MIN_SLOT_SIZE_MM, sheetH - startSlotY);
       } else {
         const clampedY = clamp(startSlotY + dyMm, 0, bottomEdge - MIN_SLOT_SIZE_MM);
         newY = clampedY;
@@ -256,25 +268,25 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
         const aspect = slotW / slotH;
         const proposedH = newW / aspect;
         if (handle === 'se' || handle === 'sw') {
-          newH = clamp(proposedH, MIN_SLOT_SIZE_MM, A4_HEIGHT_MM - newY);
-          newW = clamp(newH * aspect, MIN_SLOT_SIZE_MM, A4_WIDTH_MM - newX);
+          newH = clamp(proposedH, MIN_SLOT_SIZE_MM, sheetH - newY);
+          newW = clamp(newH * aspect, MIN_SLOT_SIZE_MM, sheetW - newX);
         } else {
           const maxH = bottomEdge;
           newH = clamp(proposedH, MIN_SLOT_SIZE_MM, maxH);
           newY = bottomEdge - newH;
-          newW = clamp(newH * aspect, MIN_SLOT_SIZE_MM, A4_WIDTH_MM - newX);
+          newW = clamp(newH * aspect, MIN_SLOT_SIZE_MM, sheetW - newX);
         }
         if (handle === 'nw' || handle === 'sw') {
           newX = clamp(rightEdge - newW, 0, rightEdge - MIN_SLOT_SIZE_MM);
         }
       }
 
-      // Round to 0.5 mm increments unless Alt is held
+      // Round to 1 mm increments unless Alt is held
       const snapStep = e.altKey ? 0.1 : 1;
       newW = Math.round(newW / snapStep) * snapStep;
       newH = Math.round(newH / snapStep) * snapStep;
-      newX = clamp(Math.round(newX / snapStep) * snapStep, 0, A4_WIDTH_MM - newW);
-      newY = clamp(Math.round(newY / snapStep) * snapStep, 0, A4_HEIGHT_MM - newH);
+      newX = clamp(Math.round(newX / snapStep) * snapStep, 0, sheetW - newW);
+      newY = clamp(Math.round(newY / snapStep) * snapStep, 0, sheetH - newH);
 
       onResizeSlot(dragState.slotId, newX, newY, newW, newH);
       setLiveHud({
@@ -292,7 +304,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
         dragState.slotW,
         dragState.slotH,
         slots,
-        { disableSnap: e.shiftKey },
+        { disableSnap: e.shiftKey, sheetOrientation },
       );
       onMoveSlot(dragState.slotId, snapped.xMm, snapped.yMm);
       setActiveGuides(snapped.guides);
@@ -333,12 +345,12 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
     onZoomChange(slotId, nextZoom);
   };
 
-  const xTicks = Array.from({ length: 22 }, (_, i) => i * 10); // 0..210 mm
-  const yTicks = Array.from({ length: 30 }, (_, i) => i * 10); // 0..290 mm
+  const xTicks = Array.from({ length: Math.floor(sheetW / 10) + 1 }, (_, i) => i * 10);
+  const yTicks = Array.from({ length: Math.floor(sheetH / 10) + 1 }, (_, i) => i * 10);
 
   return (
     <div className="preview-stage">
-      <div className="a4-mode-bar">
+      <div className={`a4-mode-bar ${isLandscape ? 'is-landscape' : ''}`}>
         <div className="mode-switcher" role="group" aria-label="Modo de interação">
           <button
             type="button"
@@ -374,7 +386,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
             </button>
           )}
 
-          {hasCustomPositions && slots.length > 1 && (
+          {slots.length > 1 && (
             <button
               type="button"
               className="reset-positions-btn"
@@ -400,10 +412,12 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
         </div>
       </div>
 
-      <div className="a4-sheet-header">
+      <div className={`a4-sheet-header ${isLandscape ? 'is-landscape' : ''}`}>
         <span>
-          Folha A4 · 21,0 × 29,7 cm · {slots.length}{' '}
-          {slots.length === 1 ? 'espaço' : 'espaços'}
+          {isLandscape
+            ? 'Folha A4 Horizontal · 29,7 × 21,0 cm'
+            : 'Folha A4 · 21,0 × 29,7 cm'}{' '}
+          · {slots.length} {slots.length === 1 ? 'espaço' : 'espaços'}
         </span>
         <span className="a4-hint">
           {dragMode === 'move'
@@ -412,7 +426,9 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
         </span>
       </div>
 
-      <div className={`a4-ruler-frame ${showRulers ? 'with-rulers' : ''}`}>
+      <div
+        className={`a4-ruler-frame ${showRulers ? 'with-rulers' : ''} ${isLandscape ? 'is-landscape' : ''}`}
+      >
         {showRulers && (
           <>
             <div className="ruler-corner" aria-hidden="true">
@@ -423,9 +439,9 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                 <div
                   key={mm}
                   className="ruler-tick-x"
-                  style={{ left: `${(mm / A4_WIDTH_MM) * 100}%` }}
+                  style={{ left: `${(mm / sheetW) * 100}%` }}
                 >
-                  {mm % 20 === 0 && mm < 210 && <span>{mm / 10}</span>}
+                  {mm % 20 === 0 && mm < sheetW && <span>{mm / 10}</span>}
                 </div>
               ))}
             </div>
@@ -434,29 +450,31 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                 <div
                   key={mm}
                   className="ruler-tick-y"
-                  style={{ top: `${(mm / A4_HEIGHT_MM) * 100}%` }}
+                  style={{ top: `${(mm / sheetH) * 100}%` }}
                 >
-                  {mm % 20 === 0 && <span>{mm / 10}</span>}
+                  {mm % 20 === 0 && mm < sheetH && <span>{mm / 10}</span>}
                 </div>
               ))}
             </div>
           </>
         )}
 
-        <div ref={sheetRef} className="a4-sheet">
+        <div ref={sheetRef} className={`a4-sheet ${isLandscape ? 'is-landscape' : ''}`}>
           {slots.map((slot) => {
             const state = slotStates[slot.id];
             const isSelected = selectedSlot === slot.id;
             const isDraggingThis = dragState?.slotId === slot.id && dragState.hasMoved;
             const isDragOver = dragOverSlot === slot.id;
             const photo = state?.photo ?? null;
+            const cardText = state?.cardText;
+            const regions = computeCardRegions(slot, cardText);
             const isSmallSlot = slot.widthMm < 65 || slot.heightMm < 55;
 
             const enh = getEffectiveEnhancement(state?.enhancement);
             const nativePlacement = photo
               ? computePlacement(
-                  slot.widthMm,
-                  slot.heightMm,
+                  regions.photoRect.widthMm,
+                  regions.photoRect.heightMm,
                   photo.naturalWidth,
                   photo.naturalHeight,
                   state.fitMode,
@@ -511,8 +529,8 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
               photo && nativePlacement
                 ? useProcessedVisual
                   ? computePlacement(
-                      slot.widthMm,
-                      slot.heightMm,
+                      regions.photoRect.widthMm,
+                      regions.photoRect.heightMm,
                       state.processedPhoto!.naturalWidth,
                       state.processedPhoto!.naturalHeight,
                       state.fitMode,
@@ -540,6 +558,140 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
             const canPan =
               placement !== null && (placement.maxPanX > 0.2 || placement.maxPanY > 0.2);
 
+            const photoAreaStyle: React.CSSProperties = {
+              left: `${((regions.photoRect.xMm - slot.xMm) / slot.widthMm) * 100}%`,
+              top: `${((regions.photoRect.yMm - slot.yMm) / slot.heightMm) * 100}%`,
+              width: `${(regions.photoRect.widthMm / slot.widthMm) * 100}%`,
+              height: `${(regions.photoRect.heightMm / slot.heightMm) * 100}%`,
+            };
+
+            const renderCardTextLayer = () => {
+              if (!regions.hasText || !cardText) return null;
+
+              const vbW = regions.textRect.widthMm * 10;
+              const vbH = regions.textRect.heightMm * 10;
+              const innerX = (regions.innerTextRect.xMm - regions.textRect.xMm) * 10;
+              const innerY = (regions.innerTextRect.yMm - regions.textRect.yMm) * 10;
+              const innerW = regions.innerTextRect.widthMm * 10;
+              const innerH = regions.innerTextRect.heightMm * 10;
+
+              const fitted = layoutCardText(regions.innerTextRect, cardText);
+              const fontSpec = getCardFontSpec(cardText.fontId);
+              const fontSizeU = fitted.fontSizeMm * 10;
+              const lineHU = fitted.lineHeightMm * 10;
+              const totalTextHU = fitted.totalHeightMm * 10;
+
+              let blockTopY = innerY + (innerH - totalTextHU) / 2;
+              if (regions.position === 'overlay') {
+                if (cardText.overlayAlign === 'top') {
+                  blockTopY = innerY;
+                } else if (cardText.overlayAlign === 'bottom') {
+                  blockTopY = innerY + innerH - totalTextHU;
+                }
+              }
+
+              let scrimRect: { x: number; y: number; w: number; h: number; fill: string } | null =
+                null;
+              if (
+                regions.position === 'overlay' &&
+                cardText.backdrop &&
+                fitted.lines.length > 0
+              ) {
+                let maxLineU = 0;
+                for (const line of fitted.lines) {
+                  const wU =
+                    measureTextInMm(line, fontSpec.cssFamily, fitted.fontSizeMm, cardText.fontId) *
+                    10;
+                  if (wU > maxLineU) maxLineU = wU;
+                }
+                const padScrimX = Math.min(22, Math.max(0, (innerW - maxLineU) / 2));
+                const padScrimY = Math.min(10, Math.max(0, (innerH - totalTextHU) / 2));
+                const scrimW = Math.min(innerW, maxLineU + padScrimX * 2);
+                const scrimH = Math.min(innerH, totalTextHU + padScrimY * 2);
+                const scrimX = clamp(
+                  innerX + (innerW - scrimW) / 2,
+                  innerX,
+                  innerX + innerW - scrimW,
+                );
+                const scrimY = clamp(
+                  blockTopY - padScrimY,
+                  innerY,
+                  innerY + innerH - scrimH,
+                );
+                scrimRect = {
+                  x: scrimX,
+                  y: scrimY,
+                  w: scrimW,
+                  h: scrimH,
+                  fill: isLightColor(cardText.color)
+                    ? 'rgba(15, 15, 15, 0.48)'
+                    : 'rgba(250, 250, 250, 0.74)',
+                };
+              }
+
+              const centerX = innerX + innerW / 2;
+              const clipId = `card-clip-preview-${slot.id}`;
+
+              return (
+                <div
+                  className="slot-card-text-layer"
+                  style={{
+                    left: `${((regions.textRect.xMm - slot.xMm) / slot.widthMm) * 100}%`,
+                    top: `${((regions.textRect.yMm - slot.yMm) / slot.heightMm) * 100}%`,
+                    width: `${(regions.textRect.widthMm / slot.widthMm) * 100}%`,
+                    height: `${(regions.textRect.heightMm / slot.heightMm) * 100}%`,
+                  }}
+                >
+                  <svg
+                    className="slot-card-text-svg"
+                    viewBox={`0 0 ${vbW} ${vbH}`}
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <clipPath id={clipId}>
+                        <rect x={0} y={0} width={vbW} height={vbH} />
+                      </clipPath>
+                    </defs>
+                    <g clipPath={`url(#${clipId})`}>
+                      {(regions.position === 'above' || regions.position === 'below') && (
+                        <rect x={0} y={0} width={vbW} height={vbH} fill="#ffffff" />
+                      )}
+                      {scrimRect && (
+                        <rect
+                          x={scrimRect.x}
+                          y={scrimRect.y}
+                          width={scrimRect.w}
+                          height={scrimRect.h}
+                          rx={20}
+                          ry={20}
+                          fill={scrimRect.fill}
+                        />
+                      )}
+                      <text
+                        x={centerX}
+                        fill={cardText.color}
+                        fontFamily={fontSpec.cssFamily}
+                        fontSize={fontSizeU}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                      >
+                        {fitted.lines.map((line, idx) => (
+                          <tspan
+                            key={idx}
+                            x={centerX}
+                            y={blockTopY + (idx + 0.5) * lineHU}
+                          >
+                            {line || ' '}
+                          </tspan>
+                        ))}
+                      </text>
+                    </g>
+                  </svg>
+                </div>
+              );
+            };
+
             return (
               <div
                 key={slot.id}
@@ -555,10 +707,10 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                   .filter(Boolean)
                   .join(' ')}
                 style={{
-                  left: `${(slot.xMm / A4_WIDTH_MM) * 100}%`,
-                  top: `${(slot.yMm / A4_HEIGHT_MM) * 100}%`,
-                  width: `${(slot.widthMm / A4_WIDTH_MM) * 100}%`,
-                  height: `${(slot.heightMm / A4_HEIGHT_MM) * 100}%`,
+                  left: `${(slot.xMm / sheetW) * 100}%`,
+                  top: `${(slot.yMm / sheetH) * 100}%`,
+                  width: `${(slot.widthMm / sheetW) * 100}%`,
+                  height: `${(slot.heightMm / sheetH) * 100}%`,
                 }}
                 onClick={() => {
                   if (suppressNextClickRef.current) {
@@ -593,78 +745,87 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                   }
                 }}
               >
-                {photo && placement ? (
-                  <>
-                    <img
-                      src={displayUrl}
-                      alt={photo.name}
-                      className="photo-img"
-                      draggable={false}
-                      style={{
-                        left: `${placement.domRectPct.leftPct}%`,
-                        top: `${placement.domRectPct.topPct}%`,
-                        width: `${placement.domRectPct.widthPct}%`,
-                        height: `${placement.domRectPct.heightPct}%`,
-                        transform: `rotate(${state.rotation}deg)`,
-                        filter: cssFilter !== 'none' ? cssFilter : undefined,
-                      }}
-                    />
+                <div className="slot-photo-area" style={photoAreaStyle}>
+                  {photo && placement ? (
+                    <>
+                      <img
+                        src={displayUrl}
+                        alt={photo.name}
+                        className="photo-img"
+                        draggable={false}
+                        style={{
+                          left: `${placement.domRectPct.leftPct}%`,
+                          top: `${placement.domRectPct.topPct}%`,
+                          width: `${placement.domRectPct.widthPct}%`,
+                          height: `${placement.domRectPct.heightPct}%`,
+                          transform: `rotate(${state.rotation}deg)`,
+                          filter: cssFilter !== 'none' ? cssFilter : undefined,
+                        }}
+                      />
 
-                    {!isSmallSlot && (
-                      <div className="slot-overlay-badges">
-                        <span className="slot-dim-pill">
-                          {(slot.widthMm / 10).toFixed(1).replace('.0', '')} ×{' '}
-                          {(slot.heightMm / 10).toFixed(1).replace('.0', '')} cm
-                        </span>
-                        {dpiStatus && (
-                          <span className={`slot-dpi-pill tier-${dpiStatus.tier}`}>
-                            {isUpscaled && <Sparkles size={10} />}
-                            {Math.round(displayedDpi)} DPI
-                            {isUpscaled ? ' ↑' : ''}
+                      {!isSmallSlot && (
+                        <div className="slot-overlay-badges">
+                          <span className="slot-dim-pill">
+                            {(slot.widthMm / 10).toFixed(1).replace('.0', '')} ×{' '}
+                            {(slot.heightMm / 10).toFixed(1).replace('.0', '')} cm
                           </span>
-                        )}
-                      </div>
-                    )}
-
-                    {state?.isProcessing && (
-                      <div className="slot-processing-pill">
-                        <Loader2 size={11} className="spin-icon" />
-                        <span>Aprimorando...</span>
-                      </div>
-                    )}
-
-                    {showOriginalNow && (
-                      <div className="slot-original-banner">ORIGINAL</div>
-                    )}
-
-                    {liveHud && liveHud.slotId === slot.id ? (
-                      <div className="slot-coords-pill">{liveHud.text}</div>
-                    ) : (
-                      isSelected &&
-                      !isSmallSlot &&
-                      !state?.isProcessing && (
-                        <div className="slot-pan-hint">
-                          {dragMode === 'move' ? <Move size={12} /> : <Crop size={12} />}
-                          <span>
-                            {dragMode === 'move'
-                              ? 'Arraste ou puxe os cantos'
-                              : canPan
-                                ? 'Arraste para reposicionar corte'
-                                : 'Use zoom para ajustar corte'}
-                          </span>
+                          {dpiStatus && (
+                            <span className={`slot-dpi-pill tier-${dpiStatus.tier}`}>
+                              {isUpscaled && <Sparkles size={10} />}
+                              {Math.round(displayedDpi)} DPI
+                              {isUpscaled ? ' ↑' : ''}
+                            </span>
+                          )}
                         </div>
-                      )
-                    )}
-                  </>
-                ) : (
-                  <div className="slot-empty-content">
-                    <ImagePlus size={isSmallSlot ? 16 : 24} strokeWidth={1.6} />
-                    <strong>
-                      {isSmallSlot ? `${slot.id + 1}` : slot.label}
-                    </strong>
-                    {!isSmallSlot && <span>Clique ou solte a foto aqui</span>}
-                  </div>
-                )}
+                      )}
+
+                      {state?.isProcessing && (
+                        <div className="slot-processing-pill">
+                          <Loader2 size={11} className="spin-icon" />
+                          <span>Aprimorando...</span>
+                        </div>
+                      )}
+
+                      {showOriginalNow && (
+                        <div className="slot-original-banner">ORIGINAL</div>
+                      )}
+
+                      {liveHud && liveHud.slotId === slot.id ? (
+                        <div className="slot-coords-pill">{liveHud.text}</div>
+                      ) : (
+                        isSelected &&
+                        !isSmallSlot &&
+                        !state?.isProcessing && (
+                          <div className="slot-pan-hint">
+                            {dragMode === 'move' ? <Move size={12} /> : <Crop size={12} />}
+                            <span>
+                              {dragMode === 'move'
+                                ? 'Arraste ou puxe os cantos'
+                                : canPan
+                                  ? 'Arraste para reposicionar corte'
+                                  : 'Use zoom para ajustar corte'}
+                            </span>
+                          </div>
+                        )
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="slot-empty-content">
+                        <ImagePlus size={isSmallSlot ? 16 : 24} strokeWidth={1.6} />
+                        <strong>
+                          {isSmallSlot ? `${slot.id + 1}` : slot.label}
+                        </strong>
+                        {!isSmallSlot && <span>Clique ou solte a foto aqui</span>}
+                      </div>
+                      {liveHud && liveHud.slotId === slot.id && (
+                        <div className="slot-coords-pill">{liveHud.text}</div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {renderCardTextLayer()}
 
                 {isSelected && dragMode === 'move' && (
                   <>
@@ -690,7 +851,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
           {activeGuides.length > 0 && (
             <svg
               className="snap-guides-svg"
-              viewBox={`0 0 ${A4_WIDTH_MM} ${A4_HEIGHT_MM}`}
+              viewBox={`0 0 ${sheetW} ${sheetH}`}
               preserveAspectRatio="none"
               aria-hidden="true"
             >
@@ -701,8 +862,8 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                     x1={g.posMm}
                     y1={0}
                     x2={g.posMm}
-                    y2={A4_HEIGHT_MM}
-                    stroke="#0ea5e9"
+                    y2={sheetH}
+                    stroke="#1a73e8"
                     strokeWidth={0.45}
                     strokeDasharray="2.2 1.8"
                   />
@@ -711,9 +872,9 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                     key={`y-${idx}`}
                     x1={0}
                     y1={g.posMm}
-                    x2={A4_WIDTH_MM}
+                    x2={sheetW}
                     y2={g.posMm}
-                    stroke="#0ea5e9"
+                    stroke="#1a73e8"
                     strokeWidth={0.45}
                     strokeDasharray="2.2 1.8"
                   />
@@ -725,7 +886,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
           {showCropMarks && cropSegments.length > 0 && (
             <svg
               className="crop-marks-svg"
-              viewBox={`0 0 ${A4_WIDTH_MM} ${A4_HEIGHT_MM}`}
+              viewBox={`0 0 ${sheetW} ${sheetH}`}
               preserveAspectRatio="none"
               aria-hidden="true"
             >
@@ -736,7 +897,7 @@ export const A4Preview: React.FC<A4PreviewProps> = ({
                   y1={seg.y1Mm}
                   x2={seg.x2Mm}
                   y2={seg.y2Mm}
-                  stroke="#6b7280"
+                  stroke="#5f6368"
                   strokeWidth={0.3}
                   strokeDasharray={seg.dashed ? '2 2' : undefined}
                 />

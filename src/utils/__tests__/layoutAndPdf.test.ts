@@ -6,15 +6,19 @@ import { isHeicBuffer, isHeicFile } from '../heic';
 import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
+  MAX_CUSTOM_SLOTS,
   MM_TO_PT,
   applySlotOverrides,
   autoPackSlots,
+  computeCropMarkSegments,
   computePdfDrawParams,
   computePlacement,
   computeSheetSlots,
+  getSheetDimensions,
   shouldAutoRotate,
   snapSlotPosition,
 } from '../layoutMath';
+import { DEFAULT_CARD_TEXT } from '../cardText';
 import { generateA4Pdf } from '../pdfGenerator';
 
 function buildSyntheticJpegExif(orientation: number, littleEndian: boolean): ArrayBuffer {
@@ -52,6 +56,7 @@ describe('computeSheetSlots', () => {
     '2x-13x18',
     '4x-9x13',
     '4x-7x10',
+    '6x-7x10',
     '4x-9x9',
     '8x-3x4',
     '1x-18x24',
@@ -74,7 +79,7 @@ describe('computeSheetSlots', () => {
           };
           const slots = computeSheetSlots(opts);
           expect(slots.length).toBeGreaterThanOrEqual(1);
-          expect(slots.length).toBeLessThanOrEqual(12);
+          expect(slots.length).toBeLessThanOrEqual(MAX_CUSTOM_SLOTS);
           for (const slot of slots) {
             expect(slot.xMm).toBeGreaterThanOrEqual(0);
             expect(slot.yMm).toBeGreaterThanOrEqual(0);
@@ -117,6 +122,100 @@ describe('computeSheetSlots', () => {
     }
     // Slot 0 and 1 fit on row 1 (90+8+70 = 168 <= 200), slot 2 wraps to row 2
     expect(packed[2].yMm).toBeGreaterThan(packed[0].yMm + 100);
+  });
+
+  it('supports MAX_CUSTOM_SLOTS = 20 and universal extra/trimmed slots on any preset (including 6x 7x10)', () => {
+    expect(MAX_CUSTOM_SLOTS).toBe(20);
+
+    for (const sheetOrientation of ['portrait', 'landscape'] as const) {
+      const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
+
+      // 4x-7x10 + 2 extra 7x10 photos -> clean 6 non-overlapping slots
+      const sixFromFour = computeSheetSlots({
+        preset: '4x-7x10',
+        showCropMarks: true,
+        gapMm: 8,
+        safeMarginFor2x15x21: true,
+        single10x15Orientation: 'landscape',
+        sheetOrientation,
+        extraSlots: [
+          { widthMm: 70, heightMm: 100 },
+          { widthMm: 70, heightMm: 100 },
+        ],
+      });
+      expect(sixFromFour).toHaveLength(6);
+      for (let i = 0; i < sixFromFour.length; i++) {
+        const a = sixFromFour[i];
+        expect(a.xMm).toBeGreaterThanOrEqual(0);
+        expect(a.yMm).toBeGreaterThanOrEqual(0);
+        expect(a.xMm + a.widthMm).toBeLessThanOrEqual(sheetW + 1e-6);
+        expect(a.yMm + a.heightMm).toBeLessThanOrEqual(sheetH + 1e-6);
+        for (let j = i + 1; j < sixFromFour.length; j++) {
+          const b = sixFromFour[j];
+          const sepX = a.xMm + a.widthMm <= b.xMm + 0.1 || b.xMm + b.widthMm <= a.xMm + 0.1;
+          const sepY = a.yMm + a.heightMm <= b.yMm + 0.1 || b.yMm + b.heightMm <= a.yMm + 0.1;
+          expect(sepX || sepY).toBe(true);
+        }
+      }
+
+      // Dedicated 6x-7x10 preset matches 6 non-overlapping slots
+      const presetSix = computeSheetSlots({
+        preset: '6x-7x10',
+        showCropMarks: true,
+        gapMm: 8,
+        safeMarginFor2x15x21: true,
+        single10x15Orientation: 'landscape',
+        sheetOrientation,
+      });
+      expect(presetSix).toHaveLength(6);
+      for (let i = 0; i < presetSix.length; i++) {
+        const a = presetSix[i];
+        expect(a.xMm).toBeGreaterThanOrEqual(0);
+        expect(a.yMm).toBeGreaterThanOrEqual(0);
+        expect(a.xMm + a.widthMm).toBeLessThanOrEqual(sheetW + 1e-6);
+        expect(a.yMm + a.heightMm).toBeLessThanOrEqual(sheetH + 1e-6);
+        for (let j = i + 1; j < presetSix.length; j++) {
+          const b = presetSix[j];
+          const sepX = a.xMm + a.widthMm <= b.xMm + 0.1 || b.xMm + b.widthMm <= a.xMm + 0.1;
+          const sepY = a.yMm + a.heightMm <= b.yMm + 0.1 || b.yMm + b.heightMm <= a.yMm + 0.1;
+          expect(sepX || sepY).toBe(true);
+        }
+      }
+    }
+
+    // 2x-10x15 + 1 extra -> 3 slots inside bounds
+    const three10x15 = computeSheetSlots({
+      preset: '2x-10x15',
+      showCropMarks: true,
+      gapMm: 10,
+      safeMarginFor2x15x21: true,
+      single10x15Orientation: 'landscape',
+      extraSlots: [{ widthMm: 150, heightMm: 100 }],
+    });
+    expect(three10x15).toHaveLength(3);
+    for (const s of three10x15) {
+      expect(s.xMm).toBeGreaterThanOrEqual(0);
+      expect(s.yMm).toBeGreaterThanOrEqual(0);
+      expect(s.xMm + s.widthMm).toBeLessThanOrEqual(A4_WIDTH_MM + 1e-6);
+      expect(s.yMm + s.heightMm).toBeLessThanOrEqual(A4_HEIGHT_MM + 1e-6);
+    }
+
+    // 6x-7x10 with trimmedBaseSlots: 1 -> 5 slots inside bounds
+    const trimmedFive = computeSheetSlots({
+      preset: '6x-7x10',
+      showCropMarks: true,
+      gapMm: 8,
+      safeMarginFor2x15x21: true,
+      single10x15Orientation: 'landscape',
+      trimmedBaseSlots: 1,
+    });
+    expect(trimmedFive).toHaveLength(5);
+    for (const s of trimmedFive) {
+      expect(s.xMm).toBeGreaterThanOrEqual(0);
+      expect(s.yMm).toBeGreaterThanOrEqual(0);
+      expect(s.xMm + s.widthMm).toBeLessThanOrEqual(A4_WIDTH_MM + 1e-6);
+      expect(s.yMm + s.heightMm).toBeLessThanOrEqual(A4_HEIGHT_MM + 1e-6);
+    }
   });
 });
 
@@ -416,5 +515,280 @@ describe('Free slot positioning and snapping', () => {
     const pdfBytes = await generateA4Pdf(movedSlots, slotStates, options);
     const loaded = await PDFDocument.load(pdfBytes);
     expect(loaded.getPageCount()).toBe(1);
+  });
+});
+
+describe('Landscape A4 orientation (R1)', () => {
+  const presets: LayoutPresetId[] = [
+    '2x-10x15',
+    '1x-10x15',
+    '1x-15x21',
+    '2x-15x21',
+    'mixed-15x21-10x15',
+    '2x-13x18',
+    '4x-9x13',
+    '4x-7x10',
+    '6x-7x10',
+    '4x-9x9',
+    '8x-3x4',
+    '1x-18x24',
+    '1x-20x25',
+    '1x-a4',
+    'custom-free',
+  ];
+
+  it('returns 210x297 in portrait and 297x210 in landscape via getSheetDimensions', () => {
+    expect(getSheetDimensions()).toEqual({ widthMm: 210, heightMm: 297 });
+    expect(getSheetDimensions('portrait')).toEqual({ widthMm: 210, heightMm: 297 });
+    expect(getSheetDimensions('landscape')).toEqual({ widthMm: 297, heightMm: 210 });
+  });
+
+  it('keeps every slot strictly within 297 × 210 mm across all 14 presets in landscape', () => {
+    for (const preset of presets) {
+      for (const safeMarginFor2x15x21 of [true, false]) {
+        for (const single10x15Orientation of ['landscape', 'portrait'] as const) {
+          for (const customSlotCount of preset === 'custom-free' ? [1, 2, 4, 8, 12] : [5]) {
+            const opts: SheetOptions = {
+              preset,
+              showCropMarks: true,
+              gapMm: 12,
+              safeMarginFor2x15x21,
+              single10x15Orientation,
+              customSlotCount,
+              sheetOrientation: 'landscape',
+            };
+            const slots = computeSheetSlots(opts);
+            expect(slots.length).toBeGreaterThanOrEqual(1);
+            expect(slots.length).toBeLessThanOrEqual(12);
+            for (const slot of slots) {
+              expect(slot.xMm).toBeGreaterThanOrEqual(0);
+              expect(slot.yMm).toBeGreaterThanOrEqual(0);
+              expect(slot.xMm + slot.widthMm).toBeLessThanOrEqual(297 + 1e-6);
+              expect(slot.yMm + slot.heightMm).toBeLessThanOrEqual(210 + 1e-6);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('computes landscape crop marks with vertical seam line on borderless 2x-15x21', () => {
+    const slots = computeSheetSlots({
+      preset: '2x-15x21',
+      showCropMarks: true,
+      gapMm: 0,
+      safeMarginFor2x15x21: false,
+      single10x15Orientation: 'landscape',
+      sheetOrientation: 'landscape',
+    });
+    const segments = computeCropMarkSegments(slots, 'landscape');
+    expect(segments).toContainEqual({
+      x1Mm: 148.5,
+      y1Mm: 0,
+      x2Mm: 148.5,
+      y2Mm: 210,
+      dashed: true,
+    });
+  });
+
+  it('supports applySlotOverrides, autoPackSlots, snapSlotPosition, and computePdfDrawParams in landscape', () => {
+    const base = computeSheetSlots({
+      preset: 'custom-free',
+      showCropMarks: true,
+      gapMm: 8,
+      safeMarginFor2x15x21: true,
+      single10x15Orientation: 'landscape',
+      customSlotCount: 3,
+      sheetOrientation: 'landscape',
+    });
+
+    const overridden = applySlotOverrides(
+      base,
+      [
+        { xMm: 280, yMm: 250, widthMm: 130, heightMm: 90 },
+        { xMm: -10, yMm: 10, widthMm: 100, heightMm: 150 },
+        { xMm: 20, yMm: 20, widthMm: 70, heightMm: 100 },
+      ],
+      'landscape',
+    );
+    expect(overridden[0].xMm).toBe(297 - 130);
+    expect(overridden[0].yMm).toBe(210 - 90);
+    expect(overridden[1].xMm).toBe(0);
+
+    const packedOverrides = autoPackSlots(overridden, 8, 5, 'landscape');
+    const packed = applySlotOverrides(base, packedOverrides, 'landscape');
+    for (const s of packed) {
+      expect(s.xMm).toBeGreaterThanOrEqual(0);
+      expect(s.yMm).toBeGreaterThanOrEqual(0);
+      expect(s.xMm + s.widthMm).toBeLessThanOrEqual(297 + 1e-6);
+      expect(s.yMm + s.heightMm).toBeLessThanOrEqual(210 + 1e-6);
+    }
+
+    const snapped = snapSlotPosition(0, 100, 10, 100, 150, [], { sheetOrientation: 'landscape' });
+    // Center X of 297 for width 100 is 98.5 (guide at 148.5)
+    expect(snapped.xMm).toBeCloseTo(98.5, 5);
+    expect(snapped.guides).toContainEqual({ axis: 'x', posMm: 148.5 });
+
+    const placement = computePlacement(100, 150, 2000, 3000, 'cover', 1, 0, 0, 0);
+    const drawParams = computePdfDrawParams(packed[0], placement, 1, 0, 'landscape');
+    expect(drawParams.slotYPt).toBeCloseTo((210 - packed[0].yMm - packed[0].heightMm) * MM_TO_PT, 4);
+  });
+
+  it('exports a 1-page landscape A4 PDF (841.89 × 595.28 pt)', async () => {
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const pngBytes = Uint8Array.from(atob(pngBase64), (c) => c.charCodeAt(0));
+    const file = new File([pngBytes], 'landscape.png', { type: 'image/png' });
+
+    const options: SheetOptions = {
+      preset: '2x-10x15',
+      showCropMarks: true,
+      gapMm: 12,
+      safeMarginFor2x15x21: true,
+      single10x15Orientation: 'landscape',
+      sheetOrientation: 'landscape',
+    };
+    const slots = computeSheetSlots(options);
+    const slotStates: SlotPhotoState[] = slots.map((_, idx) => ({
+      photo:
+        idx === 0
+          ? {
+              file,
+              name: 'landscape.png',
+              mimeType: 'image/png',
+              sizeBytes: pngBytes.byteLength,
+              objectUrl: 'blob:mock',
+              naturalWidth: 1,
+              naturalHeight: 1,
+              exifOrientation: 1,
+            }
+          : null,
+      fitMode: 'cover',
+      zoom: 1,
+      panXMm: 0,
+      panYMm: 0,
+      rotation: 0,
+      autoRotated: false,
+    }));
+
+    const pdfBytes = await generateA4Pdf(slots, slotStates, options);
+    const loaded = await PDFDocument.load(pdfBytes);
+    expect(loaded.getPageCount()).toBe(1);
+    const { width, height } = loaded.getPage(0).getSize();
+    expect(Math.abs(width - 841.89)).toBeLessThan(0.1);
+    expect(Math.abs(height - 595.28)).toBeLessThan(0.1);
+  });
+});
+
+describe('Card text in PDF export (R2)', () => {
+  it('generates valid portrait and landscape PDFs across all 3 text modes, with and without photos, and with non-WinAnsi chars', async () => {
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const pngBytes = Uint8Array.from(atob(pngBase64), (c) => c.charCodeAt(0));
+    const file = new File([pngBytes], 'card.png', { type: 'image/png' });
+
+    const photo = {
+      file,
+      name: 'card.png',
+      mimeType: 'image/png',
+      sizeBytes: pngBytes.byteLength,
+      objectUrl: 'blob:mock',
+      naturalWidth: 1,
+      naturalHeight: 1,
+      exifOrientation: 1,
+    };
+
+    for (const sheetOrientation of ['portrait', 'landscape'] as const) {
+      const options: SheetOptions = {
+        preset: '4x-9x13',
+        showCropMarks: true,
+        gapMm: 8,
+        safeMarginFor2x15x21: true,
+        single10x15Orientation: 'landscape',
+        sheetOrientation,
+      };
+      const slots = computeSheetSlots(options);
+
+      const slotStates: SlotPhotoState[] = [
+        {
+          photo,
+          fitMode: 'cover',
+          zoom: 1,
+          panXMm: 0,
+          panYMm: 0,
+          rotation: 0,
+          autoRotated: false,
+          cardText: {
+            ...DEFAULT_CARD_TEXT,
+            text: '“Memórias de São João” — Verão ’26 🎉❤️',
+            position: 'overlay',
+            overlayAlign: 'bottom',
+            fontId: 'script',
+            color: '#ffffff',
+            backdrop: true,
+          },
+        },
+        {
+          photo,
+          fitMode: 'cover',
+          zoom: 1,
+          panXMm: 0,
+          panYMm: 0,
+          rotation: 0,
+          autoRotated: false,
+          cardText: {
+            ...DEFAULT_CARD_TEXT,
+            text: 'Acima da foto\nCom acentuação áéíóú çãõ',
+            position: 'above',
+            fontId: 'serif',
+            color: '#1c1917',
+            fontSizePt: 16,
+          },
+        },
+        {
+          photo: null,
+          fitMode: 'cover',
+          zoom: 1,
+          panXMm: 0,
+          panYMm: 0,
+          rotation: 0,
+          autoRotated: false,
+          cardText: {
+            ...DEFAULT_CARD_TEXT,
+            text: 'Cartão somente texto sem foto 📸✨',
+            position: 'below',
+            fontId: 'typewriter',
+            color: '#9f1239',
+            fontSizePt: 20,
+          },
+        },
+        {
+          photo: null,
+          fitMode: 'cover',
+          zoom: 1,
+          panXMm: 0,
+          panYMm: 0,
+          rotation: 0,
+          autoRotated: false,
+          cardText: {
+            ...DEFAULT_CARD_TEXT,
+            text: '   ',
+            position: 'below',
+          },
+        },
+      ];
+
+      const pdfBytes = await generateA4Pdf(slots, slotStates, options);
+      const loaded = await PDFDocument.load(pdfBytes);
+      expect(loaded.getPageCount()).toBe(1);
+      const { width, height } = loaded.getPage(0).getSize();
+      if (sheetOrientation === 'portrait') {
+        expect(Math.abs(width - 595.28)).toBeLessThan(0.1);
+        expect(Math.abs(height - 841.89)).toBeLessThan(0.1);
+      } else {
+        expect(Math.abs(width - 841.89)).toBeLessThan(0.1);
+        expect(Math.abs(height - 595.28)).toBeLessThan(0.1);
+      }
+    }
   });
 });

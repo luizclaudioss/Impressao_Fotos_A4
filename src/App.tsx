@@ -4,6 +4,7 @@ import { A4Preview } from './components/A4Preview';
 import { ControlPanel } from './components/ControlPanel';
 import { PrintSheet } from './components/PrintSheet';
 import type {
+  CardTextConfig,
   DragMode,
   EnhancePresetId,
   FitMode,
@@ -15,6 +16,7 @@ import type {
   SlotPhotoState,
   SlotRect,
 } from './types';
+import { DEFAULT_CARD_TEXT, computeCardRegions } from './utils/cardText';
 import { readJpegExifOrientation } from './utils/exif';
 import { convertHeicToLosslessPng, isHeicFile } from './utils/heic';
 import {
@@ -25,14 +27,14 @@ import {
   needsPixelProcessing,
 } from './utils/imageProcessor';
 import {
-  A4_HEIGHT_MM,
-  A4_WIDTH_MM,
   DEFAULT_ENHANCEMENT,
   MAX_CUSTOM_SLOTS,
   applySlotOverrides,
   autoPackSlots,
   computePlacement,
   computeSheetSlots,
+  getSheetDimensions,
+  placeExtraSlot,
   shouldAutoRotate,
 } from './utils/layoutMath';
 import { downloadPdf, generateA4Pdf } from './utils/pdfGenerator';
@@ -54,6 +56,7 @@ function createEmptySlotState(): SlotPhotoState {
     rotation: 0,
     autoRotated: false,
     enhancement: { ...DEFAULT_ENHANCEMENT },
+    cardText: { ...DEFAULT_CARD_TEXT },
   };
 }
 
@@ -129,6 +132,7 @@ export function App() {
     safeMarginFor2x15x21: true,
     single10x15Orientation: 'landscape',
     customSlotCount: 2,
+    sheetOrientation: 'portrait',
   });
 
   const [slotStates, setSlotStates] = useState<SlotPhotoState[]>(() =>
@@ -152,10 +156,11 @@ export function App() {
   const processTokenRef = useRef<Map<number, number>>(new Map());
   const inFlightSigRef = useRef<Map<number, string>>(new Map());
 
+  const sheetOrientation = options.sheetOrientation ?? 'portrait';
   const baseSlots: SlotRect[] = useMemo(() => computeSheetSlots(options), [options]);
   const slots: SlotRect[] = useMemo(
-    () => applySlotOverrides(baseSlots, slotOverrides),
-    [baseSlots, slotOverrides],
+    () => applySlotOverrides(baseSlots, slotOverrides, sheetOrientation),
+    [baseSlots, slotOverrides, sheetOrientation],
   );
   const hasCustomPositions = slotOverrides.some((ov, idx) => ov !== null && idx < slots.length);
 
@@ -177,7 +182,7 @@ export function App() {
   }, []);
 
   // Automatically trigger debounced Web Worker processing whenever any slot's
-  // enhancement, target DPI, or physical size requires pixel processing.
+  // enhancement, target DPI, or physical photo region size requires pixel processing.
   useEffect(() => {
     for (const slot of slots) {
       const state = slotStates[slot.id];
@@ -185,9 +190,10 @@ export function App() {
 
       const photo = state.photo;
       const enh = getEffectiveEnhancement(state.enhancement);
+      const regions = computeCardRegions(slot, state.cardText);
       const nativePlacement = computePlacement(
-        slot.widthMm,
-        slot.heightMm,
+        regions.photoRect.widthMm,
+        regions.photoRect.heightMm,
         photo.naturalWidth,
         photo.naturalHeight,
         state.fitMode,
@@ -317,46 +323,131 @@ export function App() {
 
   const handleOptionsChange = useCallback(
     (patch: Partial<SheetOptions>) => {
+      const orientationChanged =
+        patch.sheetOrientation !== undefined &&
+        patch.sheetOrientation !== (options.sheetOrientation ?? 'portrait');
+
       const geometryChanged =
         patch.preset !== undefined ||
         patch.gapMm !== undefined ||
         patch.safeMarginFor2x15x21 !== undefined ||
-        patch.single10x15Orientation !== undefined;
+        patch.single10x15Orientation !== undefined ||
+        orientationChanged;
+
+      const next = { ...options, ...patch };
+      if (patch.preset !== undefined) {
+        next.extraSlots = undefined;
+        next.trimmedBaseSlots = undefined;
+      }
+      const nextSlots = computeSheetSlots(next);
 
       if (geometryChanged) {
         setSlotOverrides(Array.from({ length: MAX_CUSTOM_SLOTS }, () => null));
       }
 
-      setOptions((prev) => {
-        const next = { ...prev, ...patch };
-        const nextSlots = computeSheetSlots(next);
-        if (selectedSlot >= nextSlots.length) {
-          setSelectedSlot(0);
-        }
-        return next;
-      });
+      if (orientationChanged) {
+        setSlotStates((prev) =>
+          prev.map((cur, idx) => {
+            if (!cur.photo) return cur;
+            const targetRect = nextSlots[idx] ?? nextSlots[0];
+            const regions = computeCardRegions(targetRect, cur.cardText);
+            const autoRot = shouldAutoRotate(
+              cur.photo.naturalWidth,
+              cur.photo.naturalHeight,
+              regions.photoRect.widthMm,
+              regions.photoRect.heightMm,
+            );
+            return {
+              ...cur,
+              rotation: autoRot ? 90 : 0,
+              autoRotated: autoRot,
+              panXMm: 0,
+              panYMm: 0,
+            };
+          }),
+        );
+      }
+
+      if (selectedSlot >= nextSlots.length) {
+        setSelectedSlot(0);
+      }
+
+      setOptions(next);
     },
-    [selectedSlot],
+    [options, selectedSlot],
   );
 
   const handleAddCustomSlot = useCallback(() => {
+    if (slots.length >= MAX_CUSTOM_SLOTS) return;
+    const active = slots[selectedSlot] ?? slots[0];
+    const desiredW = active?.widthMm ?? 100;
+    const desiredH = active?.heightMm ?? 70;
+    const newIndex = slots.length;
+
+    if (hasCustomPositions) {
+      const placed = placeExtraSlot(
+        slots,
+        desiredW,
+        desiredH,
+        options.gapMm,
+        sheetOrientation,
+      );
+      setSlotOverrides((prev) => {
+        const next = [...prev];
+        next[newIndex] = {
+          xMm: placed.xMm,
+          yMm: placed.yMm,
+          widthMm: placed.widthMm,
+          heightMm: placed.heightMm,
+        };
+        return next;
+      });
+    }
+
     setOptions((prev) => {
-      const nextCount = Math.min(MAX_CUSTOM_SLOTS, (prev.customSlotCount ?? 2) + 1);
-      return { ...prev, preset: 'custom-free', customSlotCount: nextCount };
+      if (prev.preset === 'custom-free') {
+        const nextCount = Math.min(MAX_CUSTOM_SLOTS, (prev.customSlotCount ?? 2) + 1);
+        return { ...prev, customSlotCount: nextCount };
+      }
+      const trimmed = prev.trimmedBaseSlots ?? 0;
+      if (trimmed > 0) {
+        return { ...prev, trimmedBaseSlots: trimmed - 1 };
+      }
+      const nextExtras = [...(prev.extraSlots ?? []), { widthMm: desiredW, heightMm: desiredH }];
+      return { ...prev, extraSlots: nextExtras };
     });
-  }, []);
+
+    setSelectedSlot(newIndex);
+  }, [slots, selectedSlot, hasCustomPositions, options.gapMm, sheetOrientation]);
 
   const handleRemoveCustomSlot = useCallback(() => {
-    setOptions((prev) => {
-      const curCount = prev.customSlotCount ?? 2;
-      if (curCount <= 1) return prev;
-      const nextCount = curCount - 1;
-      if (selectedSlot >= nextCount) {
-        setSelectedSlot(nextCount - 1);
-      }
-      return { ...prev, customSlotCount: nextCount };
+    if (slots.length <= 1) return;
+    const nextCount = slots.length - 1;
+
+    setSlotOverrides((prev) => {
+      if (prev[nextCount] === null) return prev;
+      const next = [...prev];
+      next[nextCount] = null;
+      return next;
     });
-  }, [selectedSlot]);
+
+    setOptions((prev) => {
+      if (prev.preset === 'custom-free') {
+        const curCount = prev.customSlotCount ?? 2;
+        if (curCount <= 1) return prev;
+        return { ...prev, customSlotCount: curCount - 1 };
+      }
+      if (prev.extraSlots && prev.extraSlots.length > 0) {
+        const nextExtras = prev.extraSlots.slice(0, -1);
+        return { ...prev, extraSlots: nextExtras.length > 0 ? nextExtras : undefined };
+      }
+      return { ...prev, trimmedBaseSlots: (prev.trimmedBaseSlots ?? 0) + 1 };
+    });
+
+    if (selectedSlot >= nextCount) {
+      setSelectedSlot(nextCount - 1);
+    }
+  }, [slots.length, selectedSlot]);
 
   const handleMoveSlot = useCallback((slotId: number, xMm: number, yMm: number) => {
     setSlotOverrides((prev) => {
@@ -390,9 +481,13 @@ export function App() {
       setSlotStates((prev) => {
         const cur = prev[slotId];
         if (!cur?.photo) return prev;
+        const regions = computeCardRegions(
+          { id: slotId, label: '', xMm, yMm, widthMm, heightMm },
+          cur.cardText,
+        );
         const placement = computePlacement(
-          widthMm,
-          heightMm,
+          regions.photoRect.widthMm,
+          regions.photoRect.heightMm,
           cur.photo.naturalWidth,
           cur.photo.naturalHeight,
           cur.fitMode,
@@ -415,18 +510,35 @@ export function App() {
 
   const handleApplyStandardSize = useCallback(
     (slotId: number, targetW: number, targetH: number) => {
+      const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
+      let w = targetW;
+      let h = targetH;
+
+      // Auto-orient standard sizes (e.g. 18x24, 20x25, A4) when clicked in landscape so they fit 297x210
+      if ((w > sheetW || h > sheetH) && h <= sheetW && w <= sheetH) {
+        w = targetH;
+        h = targetW;
+      }
+      w = Math.min(w, sheetW);
+      h = Math.min(h, sheetH);
+
       const currentSlot = slots[slotId] ?? slots[0];
       const cx = currentSlot.xMm + currentSlot.widthMm / 2;
       const cy = currentSlot.yMm + currentSlot.heightMm / 2;
-      const nextX = Math.min(Math.max(0, cx - targetW / 2), A4_WIDTH_MM - targetW);
-      const nextY = Math.min(Math.max(0, cy - targetH / 2), A4_HEIGHT_MM - targetH);
-      handleResizeSlot(slotId, nextX, nextY, targetW, targetH);
+      const nextX = Math.min(Math.max(0, cx - w / 2), sheetW - w);
+      const nextY = Math.min(Math.max(0, cy - h / 2), sheetH - h);
+      handleResizeSlot(slotId, nextX, nextY, w, h);
     },
-    [slots, handleResizeSlot],
+    [slots, sheetOrientation, handleResizeSlot],
   );
 
   const handleAutoPackSlots = useCallback(() => {
-    const packed = autoPackSlots(slots, Math.min(10, Math.max(4, options.gapMm)), 5);
+    const packed = autoPackSlots(
+      slots,
+      Math.min(10, Math.max(4, options.gapMm)),
+      5,
+      sheetOrientation,
+    );
     setSlotOverrides((prev) => {
       const next = [...prev];
       for (let i = 0; i < packed.length; i++) {
@@ -434,33 +546,35 @@ export function App() {
       }
       return next;
     });
-  }, [slots, options.gapMm]);
+  }, [slots, options.gapMm, sheetOrientation]);
 
   const handleCenterSlot = useCallback(
     (slotId: number, axis: 'h' | 'v' | 'both') => {
+      const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
       const slot = slots[slotId] ?? slots[0];
       const nextX =
-        axis === 'h' || axis === 'both' ? (A4_WIDTH_MM - slot.widthMm) / 2 : slot.xMm;
+        axis === 'h' || axis === 'both' ? (sheetW - slot.widthMm) / 2 : slot.xMm;
       const nextY =
-        axis === 'v' || axis === 'both' ? (A4_HEIGHT_MM - slot.heightMm) / 2 : slot.yMm;
+        axis === 'v' || axis === 'both' ? (sheetH - slot.heightMm) / 2 : slot.yMm;
       handleMoveSlot(slotId, nextX, nextY);
     },
-    [slots, handleMoveSlot],
+    [slots, sheetOrientation, handleMoveSlot],
   );
 
   const handleToggleSlotFrameOrientation = useCallback(
     (slotId: number) => {
+      const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
       const currentSlot = slots[slotId] ?? slots[0];
       const swappedW = currentSlot.heightMm;
       const swappedH = currentSlot.widthMm;
-      if (swappedW > A4_WIDTH_MM + 1e-6 || swappedH > A4_HEIGHT_MM + 1e-6) {
+      if (swappedW > sheetW + 1e-6 || swappedH > sheetH + 1e-6) {
         return;
       }
 
       const cx = currentSlot.xMm + currentSlot.widthMm / 2;
       const cy = currentSlot.yMm + currentSlot.heightMm / 2;
-      const nextX = Math.min(Math.max(0, cx - swappedW / 2), A4_WIDTH_MM - swappedW);
-      const nextY = Math.min(Math.max(0, cy - swappedH / 2), A4_HEIGHT_MM - swappedH);
+      const nextX = Math.min(Math.max(0, cx - swappedW / 2), sheetW - swappedW);
+      const nextY = Math.min(Math.max(0, cy - swappedH / 2), sheetH - swappedH);
 
       setSlotOverrides((prev) => {
         const next = [...prev];
@@ -486,9 +600,19 @@ export function App() {
       setSlotStates((prev) => {
         const cur = prev[slotId];
         if (!cur?.photo) return prev;
+        const regions = computeCardRegions(
+          {
+            ...currentSlot,
+            xMm: nextX,
+            yMm: nextY,
+            widthMm: swappedW,
+            heightMm: swappedH,
+          },
+          cur.cardText,
+        );
         const placement = computePlacement(
-          swappedW,
-          swappedH,
+          regions.photoRect.widthMm,
+          regions.photoRect.heightMm,
           cur.photo.naturalWidth,
           cur.photo.naturalHeight,
           cur.fitMode,
@@ -506,7 +630,7 @@ export function App() {
         return next;
       });
     },
-    [slots],
+    [slots, sheetOrientation],
   );
 
   const handleResetSlotPosition = useCallback((slotId: number) => {
@@ -546,13 +670,18 @@ export function App() {
 
       const active = slots[selectedSlot] ?? slots[0];
       if (!active) return;
+      const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensions(sheetOrientation);
       e.preventDefault();
-      handleMoveSlot(active.id, active.xMm + dx, active.yMm + dy);
+      handleMoveSlot(
+        active.id,
+        Math.min(Math.max(0, active.xMm + dx), sheetW - active.widthMm),
+        Math.min(Math.max(0, active.yMm + dy), sheetH - active.heightMm),
+      );
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dragMode, slots, selectedSlot, handleMoveSlot]);
+  }, [dragMode, slots, selectedSlot, sheetOrientation, handleMoveSlot]);
 
   const assignFilesToSlots = useCallback(
     async (fileList: FileList | File[], targetSlot: number) => {
@@ -588,12 +717,16 @@ export function App() {
             if (oldState?.processedPhoto) {
               URL.revokeObjectURL(oldState.processedPhoto.objectUrl);
             }
+            const preservedCardText = oldState?.cardText
+              ? { ...oldState.cardText }
+              : { ...DEFAULT_CARD_TEXT };
             const slotRect = slots[slotId] ?? slots[0];
+            const regions = computeCardRegions(slotRect, preservedCardText);
             const autoRot = shouldAutoRotate(
               photo.naturalWidth,
               photo.naturalHeight,
-              slotRect.widthMm,
-              slotRect.heightMm,
+              regions.photoRect.widthMm,
+              regions.photoRect.heightMm,
             );
             next[slotId] = {
               photo,
@@ -606,6 +739,7 @@ export function App() {
               rotation: autoRot ? 90 : 0,
               autoRotated: autoRot,
               enhancement: { ...DEFAULT_ENHANCEMENT },
+              cardText: preservedCardText,
             };
           }
           return next;
@@ -639,6 +773,7 @@ export function App() {
       if (!sourceState?.photo) return;
       const sourcePhoto = sourceState.photo;
       const sourceRect = slots[fromSlot];
+      const sourceRegions = computeCardRegions(sourceRect, sourceState.cardText);
 
       setSlotStates((prev) => {
         const next = [...prev];
@@ -649,14 +784,18 @@ export function App() {
           if (old?.processedPhoto) URL.revokeObjectURL(old.processedPhoto.objectUrl);
 
           const duplicatedUrl = URL.createObjectURL(sourcePhoto.file);
+          const copiedCardText = sourceState.cardText
+            ? { ...sourceState.cardText }
+            : { ...DEFAULT_CARD_TEXT };
+          const targetRegions = computeCardRegions(targetRect, copiedCardText);
           const sameDims =
-            Math.abs(sourceRect.widthMm - targetRect.widthMm) < 0.5 &&
-            Math.abs(sourceRect.heightMm - targetRect.heightMm) < 0.5;
+            Math.abs(sourceRegions.photoRect.widthMm - targetRegions.photoRect.widthMm) < 0.5 &&
+            Math.abs(sourceRegions.photoRect.heightMm - targetRegions.photoRect.heightMm) < 0.5;
           const autoRot = shouldAutoRotate(
             sourcePhoto.naturalWidth,
             sourcePhoto.naturalHeight,
-            targetRect.widthMm,
-            targetRect.heightMm,
+            targetRegions.photoRect.widthMm,
+            targetRegions.photoRect.heightMm,
           );
 
           next[targetRect.id] = {
@@ -672,6 +811,7 @@ export function App() {
             panXMm: sameDims ? sourceState.panXMm : 0,
             panYMm: sameDims ? sourceState.panYMm : 0,
             enhancement: { ...getEffectiveEnhancement(sourceState.enhancement) },
+            cardText: copiedCardText,
           };
         }
         return next;
@@ -739,9 +879,10 @@ export function App() {
     (slotId: number, panXMm: number, panYMm: number) => {
       updateSlotState(slotId, (cur, rect) => {
         if (!cur.photo) return cur;
+        const regions = computeCardRegions(rect, cur.cardText);
         const placement = computePlacement(
-          rect.widthMm,
-          rect.heightMm,
+          regions.photoRect.widthMm,
+          regions.photoRect.heightMm,
           cur.photo.naturalWidth,
           cur.photo.naturalHeight,
           cur.fitMode,
@@ -764,9 +905,10 @@ export function App() {
     (slotId: number, zoom: number) => {
       updateSlotState(slotId, (cur, rect) => {
         if (!cur.photo) return cur;
+        const regions = computeCardRegions(rect, cur.cardText);
         const placement = computePlacement(
-          rect.widthMm,
-          rect.heightMm,
+          regions.photoRect.widthMm,
+          regions.photoRect.heightMm,
           cur.photo.naturalWidth,
           cur.photo.naturalHeight,
           cur.fitMode,
@@ -811,6 +953,42 @@ export function App() {
     [updateSlotState],
   );
 
+  const handleCardTextChange = useCallback(
+    (slotId: number, patch: Partial<CardTextConfig>) => {
+      updateSlotState(slotId, (cur, rect) => {
+        const nextCardText: CardTextConfig = {
+          ...(cur.cardText ?? DEFAULT_CARD_TEXT),
+          ...patch,
+        };
+        if (!cur.photo) {
+          return {
+            ...cur,
+            cardText: nextCardText,
+          };
+        }
+        const regions = computeCardRegions(rect, nextCardText);
+        const placement = computePlacement(
+          regions.photoRect.widthMm,
+          regions.photoRect.heightMm,
+          cur.photo.naturalWidth,
+          cur.photo.naturalHeight,
+          cur.fitMode,
+          cur.zoom,
+          cur.panXMm,
+          cur.panYMm,
+          cur.rotation,
+        );
+        return {
+          ...cur,
+          cardText: nextCardText,
+          panXMm: placement.clampedPanX,
+          panYMm: placement.clampedPanY,
+        };
+      });
+    },
+    [updateSlotState],
+  );
+
   const handleApplyEnhancePreset = useCallback(
     async (slotId: number, preset: EnhancePresetId) => {
       const state = slotStates[slotId];
@@ -823,9 +1001,10 @@ export function App() {
         try {
           const autoValues = await analyzePhotoForAutoEnhance(state.photo);
           const rect = slots[slotId] ?? slots[0];
+          const regions = computeCardRegions(rect, state.cardText);
           const p = computePlacement(
-            rect.widthMm,
-            rect.heightMm,
+            regions.photoRect.widthMm,
+            regions.photoRect.heightMm,
             state.photo.naturalWidth,
             state.photo.naturalHeight,
             state.fitMode,
@@ -872,9 +1051,10 @@ export function App() {
       setErrorMsg(null);
       const photo = state.photo;
       const enh = getEffectiveEnhancement(state.enhancement);
+      const regions = computeCardRegions(slot, state.cardText);
       const nativePlacement = computePlacement(
-        slot.widthMm,
-        slot.heightMm,
+        regions.photoRect.widthMm,
+        regions.photoRect.heightMm,
         photo.naturalWidth,
         photo.naturalHeight,
         state.fitMode,
@@ -960,7 +1140,7 @@ export function App() {
             <div>
               <h1>FotoPrint A4 Studio</h1>
               <p>
-                Diagramação multi-tamanhos na folha A4 · Melhoria fotográfica · Super-Resolução
+                Diagramação multi-tamanhos na folha A4 · Cartões com texto · Melhoria fotográfica e
                 300/600 DPI
               </p>
             </div>
@@ -997,6 +1177,7 @@ export function App() {
             hasCustomPositions={hasCustomPositions}
             showCropMarks={options.showCropMarks}
             showRulers={options.showRulers ?? true}
+            sheetOrientation={sheetOrientation}
             onSelectSlot={setSelectedSlot}
             onDragModeChange={setDragMode}
             onMoveSlot={handleMoveSlot}
@@ -1035,6 +1216,7 @@ export function App() {
             onZoomChange={handleZoomChange}
             onResetTransform={handleResetTransform}
             onEnhancementChange={handleEnhancementChange}
+            onCardTextChange={handleCardTextChange}
             onApplyEnhancePreset={handleApplyEnhancePreset}
             onDownloadEnhancedPhoto={handleDownloadEnhancedPhoto}
             onDownloadPdf={handleDownloadPdf}
@@ -1060,6 +1242,7 @@ export function App() {
         slots={slots}
         slotStates={slotStates}
         showCropMarks={options.showCropMarks}
+        sheetOrientation={sheetOrientation}
       />
     </>
   );

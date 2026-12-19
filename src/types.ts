@@ -7,6 +7,7 @@ export type LayoutPresetId =
   | '2x-13x18'
   | '4x-9x13'
   | '4x-7x10'
+  | '6x-7x10'
   | '4x-9x9'
   | '8x-3x4'
   | '1x-18x24'
@@ -23,6 +24,47 @@ export type RotationDeg = 0 | 90 | 180 | 270;
 export type TargetDpiMode = 'native' | 300 | 600;
 
 export type EnhancePresetId = 'none' | 'auto' | 'portrait' | 'vivid' | 'bw';
+
+export type SheetOrientation = 'portrait' | 'landscape';
+
+export type CardTextPosition = 'overlay' | 'above' | 'below';
+
+export type CardFontId = 'script' | 'handwriting' | 'serif' | 'modern' | 'typewriter';
+
+export type CardOverlayAlign = 'top' | 'center' | 'bottom';
+
+export interface CardFontOption {
+  id: CardFontId;
+  label: string;
+  sample: string;
+  cssFamily: string;
+}
+
+export interface CardTextConfig {
+  text: string;
+  position: CardTextPosition;
+  overlayAlign: CardOverlayAlign;
+  fontId: CardFontId;
+  color: string;
+  fontSizePt: number;
+  backdrop: boolean;
+}
+
+export interface CardRegions {
+  hasText: boolean;
+  position: CardTextPosition;
+  photoRect: SlotRect;
+  textRect: SlotRect;
+  innerTextRect: SlotRect;
+  bandHeightMm: number;
+}
+
+export interface FittedCardText {
+  lines: string[];
+  fontSizeMm: number;
+  lineHeightMm: number;
+  totalHeightMm: number;
+}
 
 export interface PhotoEnhancement {
   preset: EnhancePresetId;
@@ -86,6 +128,12 @@ export interface SlotPhotoState {
   rotation: RotationDeg;
   autoRotated: boolean;
   enhancement?: PhotoEnhancement;
+  cardText?: CardTextConfig;
+}
+
+export interface ExtraSlotSpec {
+  widthMm: number;
+  heightMm: number;
 }
 
 export interface SheetOptions {
@@ -96,6 +144,9 @@ export interface SheetOptions {
   safeMarginFor2x15x21: boolean;
   single10x15Orientation: 'landscape' | 'portrait';
   customSlotCount?: number;
+  sheetOrientation?: SheetOrientation;
+  extraSlots?: ExtraSlotSpec[];
+  trimmedBaseSlots?: number;
 }
 
 export interface LayoutPresetMeta {
